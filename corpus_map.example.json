@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "note": "复制为 corpus_map.json 后填自己的路径；也可用 RAGBOX_CORPUS_MAP 指向任意一份。",
+  "memory_root": "",
+  "exclude": [],
+  "default_corpus": ["projects"],
+  "projects": {
+    "my-notes": {
+      "kind": "ingested",
+      "root": "my-notes",
+      "path": "/absolute/path/to/my-notes",
+      "note": "我的笔记（root 必须等于 project id）",
+      "order": 10
+    }
+  },
+  "docs": {}
+}

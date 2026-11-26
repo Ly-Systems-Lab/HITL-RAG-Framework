@@ -1,0 +1,9 @@
+# 刻意保持极小：只要这两个。
+# numpy/requests 在 Python 3.14 上都有轮子；不引 torch / chroma / faiss，
+# 因为本项目的目标恰恰是「透明」——黑盒组件越多，能看见的就越少。
+numpy>=2.0
+requests>=2.31
+
+# 可选（仅当你要读 .docx/.pdf 语料时才需要）：
+# python-docx
+# pdfplumber

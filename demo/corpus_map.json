@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "note": "离线 demo 的语料映射表。可用 RAGBOX_CORPUS_MAP 指向别的文件。",
+  "default_corpus": ["projects"],
+  "projects": {
+    "agent-ops": {
+      "kind": "ingested",
+      "root": "agent-ops",
+      "path": "demo/agent-ops",
+      "note": "Agent-Ops 架构总蓝图（demo 语料，CC BY 4.0）",
+      "order": 10
+    }
+  },
+  "docs": {}
+}

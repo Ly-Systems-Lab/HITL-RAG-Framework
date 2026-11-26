@@ -1,0 +1,17 @@
+# 密钥：绝不进库
+.env
+
+# 索引与 trace：可重建，且会变大
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 操作系统 / 编辑器
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
