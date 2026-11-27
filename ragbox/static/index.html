@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="ragbox-token" content="__TOKEN__">
+<title>RAGBox · 检索可见</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand">RAGBox <span class="sub">检索可见 · 人机协同</span></div>
+  <div id="cfgLine" class="cfg">当前配置加载中…</div>
+  <div class="status">
+    <span id="statePill" class="pill idle">空闲</span>
+    <button id="stopBtn" class="danger" disabled title="框架级急停：写哨兵，宽限后杀进程">⛔ 急停</button>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <h2>历史 trace <button id="refreshBtn" class="ghost" title="刷新">↻</button></h2>
+    <div id="traceList" class="list"></div>
+  </aside>
+
+  <section id="panel">
+    <form id="askForm">
+      <label for="query">问题（人提问；不是聊天）</label>
+      <div class="row">
+        <input id="query" name="query" placeholder="问一句，例如：Agent 之间为什么不能直接通信"
+               autocomplete="off" maxlength="4000">
+        <button type="submit" id="askBtn">检索</button>
+      </div>
+    </form>
+
+    <div id="progress" class="progress" hidden></div>
+    <div id="view" class="view">
+      <p class="hint">左侧选一条 trace，或直接提问。</p>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

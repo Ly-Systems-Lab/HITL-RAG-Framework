@@ -12,6 +12,9 @@ HOME = Path(os.environ.get("RAGBOX_HOME") or ROOT)
 DATA = HOME / "data"
 TRACE_DIR = DATA / "traces"
 INDEX_DIR = DATA / "index"
+# 🆕 v1.1：后置判读的旁路记录。**不进 trace** —— trace 是「那一次运行」的记录，
+#    事后谁看过它、模型排了个什么序，是另一时刻的另一件事。
+JUDGE_DIR = DATA / "judges"
 
 
 def _parse_env_file(path: Path) -> dict[str, str]:
@@ -46,5 +49,5 @@ def require_env(key: str) -> str:
 
 
 def ensure_dirs() -> None:
-    for d in (DATA, TRACE_DIR, INDEX_DIR):
+    for d in (DATA, TRACE_DIR, INDEX_DIR, JUDGE_DIR):
         d.mkdir(parents=True, exist_ok=True)

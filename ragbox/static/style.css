@@ -1,0 +1,210 @@
+:root {
+  --bg: #0f1115;
+  --panel: #171a21;
+  --panel2: #1e222b;
+  --line: #2a2f3a;
+  --fg: #e6e8ee;
+  --muted: #9aa3b2;
+  --accent: #6ea8fe;
+  --danger: #e5534b;
+  --ok: #3fb950;
+  --warn: #d29922;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.55 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.brand { font-weight: 700; letter-spacing: .3px; white-space: nowrap; }
+.brand .sub { color: var(--muted); font-weight: 400; font-size: 12px; margin-left: 8px; }
+
+.cfg {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 14px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status { display: flex; align-items: center; gap: 10px; }
+
+.pill {
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+}
+.pill.running { color: var(--accent); border-color: var(--accent); }
+.pill.stopped { color: var(--warn); border-color: var(--warn); }
+.pill.failed  { color: var(--danger); border-color: var(--danger); }
+.pill.done    { color: var(--ok); border-color: var(--ok); }
+
+button {
+  font: inherit;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--fg);
+  padding: 7px 14px;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.danger { border-color: var(--danger); color: var(--danger); }
+button.danger:hover:not(:disabled) { background: rgba(229,83,75,.12); }
+button.ghost { background: transparent; border: none; color: var(--muted); padding: 0 6px; }
+
+main {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  min-height: calc(100vh - 58px);
+}
+
+aside {
+  border-right: 1px solid var(--line);
+  padding: 14px;
+  overflow-y: auto;
+  max-height: calc(100vh - 58px);
+}
+
+aside h2 { font-size: 13px; color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+
+.list .item {
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  cursor: pointer;
+  margin-bottom: 4px;
+}
+.list .item:hover { background: var(--panel2); }
+.list .item.active { border-color: var(--accent); background: var(--panel2); }
+.list .q { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list .meta { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.list .stop-tag { color: var(--warn); }
+.list .ok-tag { color: var(--ok); }
+
+#panel { padding: 18px; max-width: 1000px; }
+
+form label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.row { display: flex; gap: 10px; }
+.row input {
+  flex: 1;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font: inherit;
+}
+.row input:focus { outline: none; border-color: var(--accent); }
+
+.progress {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 12px;
+  color: var(--muted);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.view { margin-top: 18px; }
+.hint { color: var(--muted); }
+
+.trace-head { border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 14px; }
+.trace-head .q { font-size: 16px; font-weight: 600; }
+.trace-head .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+
+.banner {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+.banner.stop { border-color: var(--warn); color: var(--warn); }
+
+.section { margin: 16px 0; }
+.section h3 { font-size: 13px; color: var(--muted); margin: 0 0 8px; font-weight: 600; }
+
+.funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.stat { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.stat .k { color: var(--muted); font-size: 12px; }
+.stat .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+
+.answer {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  padding: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.answer.empty { border-left-color: var(--line); color: var(--muted); }
+
+.block {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.block .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.block summary.head { cursor: pointer; }
+.block summary.head:hover .doc { text-decoration: underline; }
+.block .rank { color: var(--accent); font-weight: 700; }
+.block .doc { color: var(--fg); }
+.block .path { color: var(--muted); font-size: 12px; }
+.block .scores { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.block-text {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: 13px/1.6 ui-monospace, Consolas, "Cascadia Mono", monospace;
+  color: var(--fg);
+}
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.action {
+  text-align: left;
+  border: 1px solid var(--accent);
+  background: rgba(110,168,254,.08);
+  color: var(--fg);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+.action .why { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+.why-list { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.why-list li { margin: 3px 0; }
+
+.mono { font-family: ui-monospace, Consolas, "Cascadia Mono", monospace; font-size: 12px; }
+.err { color: var(--danger); }

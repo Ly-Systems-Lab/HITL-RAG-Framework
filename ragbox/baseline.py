@@ -137,6 +137,10 @@ def make_snapshot(embed_spec: str, gen_spec: str, *, k: int = 8,
         print(f"跑 {len(items)} 道题（embed={embed_spec} gen={gen_spec} k={k}）…")
         rows = run_eval(box, emb, items, k=k, generator=gen, corpus=box.corpus)
 
+        # 🆕 v1.1：被急停打断的评测**不许写快照**——它不是一个完整的基线。
+        if any(getattr(r, "stopped", False) for r in rows):
+            raise SystemExit("🔴 评测被停止（有题没跑完），拒绝写快照")
+
         cfg = effective_config(rows)
         cfg_s = config_fp(cfg)
         idx_fp = effective_index_fp(rows)

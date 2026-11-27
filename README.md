@@ -2,7 +2,8 @@
 
 **人机协同式、渐进式检索框架**（工作名 **RAGBox**）。
 
-> 首版是 CLI（v0.1）。Web UI 不在本版本内。
+> **v1.1**：CLI + 一个只绑定本机的轻量 Web UI —— 看 trace、提问、按急停。
+> 不建账号、不连第三方服务；模型调用只走你自己配的那几家。
 
 ## 为什么做这个
 
@@ -33,6 +34,9 @@ python -m ragbox ask "Agent 之间为什么不能直接通信" --embed demo:hash
 
 # 3) 用上一步打印的 trace id，手动补词（零模型）
 python -m ragbox bridge t-YYYYMMDD-HHMMSS-XXXX --terms "星形拓扑"
+
+# 4) 可选：本地 Web UI（只绑 127.0.0.1；--no-gen --no-judge = 零模型）
+python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge --open
 ```
 
 全程不调用任何模型、不需要任何 key。索引和 trace 落在本仓库的 `data/`（已 gitignore）。
@@ -79,6 +83,32 @@ python -m ragbox bridge t-YYYYMMDD-HHMMSS-XXXX --terms "星形拓扑"
 
 ---
 
+## 本地 Web UI（v1.1）
+
+```bash
+python -m ragbox ui --embed qwen:text-embedding-v4 --gen qwen:qwen-plus --open
+
+# 只检索、不调生成模型（零模型，零 key）：
+python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge
+```
+
+- **只绑 `127.0.0.1`**：传 `--host 0.0.0.0` 会直接拒绝启动；每页一个随机 token，
+  并校验 Host / Origin。没有账号、没有云同步。
+- 左侧是历史 trace，右侧是这一次的**漏斗**。候选池默认折叠，点任一块看**全文** ——
+  正文按 `chunk_id` 从**当前索引**读取（不是 trace 冻结的原文，页面上有标注）。
+- 「下一步」按钮是**机械派生、零模型调用**：加预算 / 加 k / 加选择器 / 跑判读 / 重跑。
+- **急停是框架级的**：先写停止哨兵，宽限期过了才终止进程。被停的运行仍会留下
+  **合法前缀**的 trace（已发事件逐字不变），末尾追加一条 `stop` 事件。
+  硬停会记进 `data/webui/hardstops.jsonl`，**不会伪造 trace 事件**。
+- Web UI 默认带**有限预算**：60 步 / 50 万 token / 600 秒（命令行可改）。
+- 判读（后置一次模型调用）的结果写在 `data/judges/<trace_id>.json`，
+  **trace 本身不改** —— 那次运行的记录，与事后谁看过它是两件事。
+
+> ⚠️ UI 自己不外传任何东西，但**问题与你选中的块会发给你配置的云模型**
+> （嵌入 / 挑选 / 判读）。想完全不外发，把两者都换成 `ollama`。
+
+---
+
 ## 用你自己的语料
 
 1. 把 `corpus_map.example.json` 复制成 `corpus_map.json`；
@@ -102,9 +132,11 @@ python -m ragbox ask "你的问题" --embed qwen:text-embedding-v4 --gen qwen:qw
 
 ---
 
-## 边界（v0.1 明确没做的）
+## 边界（v1.1 明确没做的）
 
-- **没有 Web UI**：只有 CLI 与 trace；
+- **没有远程访问 / 认证 / 多用户**：Web UI 只绑本机回环地址；
+- **不做 SSE / WebSocket**：轮询够用；
+- **不做断点续跑 / 聊天历史**：停了就按原问题重跑；
 - **没有 pip 安装包**：从仓库根 `python -m ragbox` 运行；
 - **没有评测集**：仓库不附带 gold；评测方法见项目内的判据文档（不随包发布）；
 - **不做「自动补语料」**：L2b 之后只**建议**，由人决定；
@@ -119,6 +151,7 @@ python -m ragbox ask "你的问题" --embed qwen:text-embedding-v4 --gen qwen:qw
 ```text
 ragbox/              框架（检索、词汇桥、trace、报告）
   providers/         嵌入/生成器；demo.py 是离线哈希嵌入
+  static/            本地 Web UI（原生 JS，无构建、无 CDN）
 corpus.py            语料映射表加载（路径/记忆根/排除项）
 corpus_map.example.json
 demo/                离线 demo：6 篇语料 + 映射表 + 署名

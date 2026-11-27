@@ -179,7 +179,11 @@ class BM25Index:
         out = np.zeros(self.N, dtype=np.float32)
         if not qs:
             return out
-        for t in set(qs):
+        # 🔴 **必须排序**：`set` 的迭代顺序跨进程随字符串哈希随机化而变，
+        #    而这里是逐项累加进 float32 的 `out[i]` ⇒ 累加顺序一变，同一查询的
+        #    BM25 分会在 1e-5 量级漂移（实测 17.1378 vs 17.1379），
+        #    trace 就**不能逐字节复现**了。排序把顺序钉死（2026-11-27 修）。
+        for t in sorted(set(qs)):
             if t not in self.df:
                 continue
             idf = self._idf(t)

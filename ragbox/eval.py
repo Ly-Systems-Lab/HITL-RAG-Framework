@@ -170,6 +170,8 @@ class Row:
     # 🆕 P1 预注册 §5.2：该题 gold 所在索引没被加载 ⇒ 结构性无解。
     # **不计入准确率分母**，也不许算成答错。
     not_covered: bool = False
+    # 🆕 v1.1：这题被急停/预算打断 ⇒ **不计入任何分母**（它不是"答错"）。
+    stopped: bool = False
 
     @property
     def fusion_delta(self) -> int | None:
@@ -293,6 +295,17 @@ def run_eval(box, embedder, items: list[GoldItem], k: int = 8,
                     budget_chars=budget_chars, strip_scope=strip_scope,
                     tie_gap=tie_gap,
                     gold_chunk_ids=want or None)
+        # 🆕 v1.1：被停的那题单列，**不进任何分母**；继续跑下去只会产出一串
+        #    半截 trace，把「没跑到」污染成「答错」。直接停整轮。
+        if getattr(r, "status", "completed") == "stopped":
+            rows.append(Row(
+                id=it.id, question=it.question, cos=None,
+                k_min_to_enter=None, fused_rank=None, k_min_vector=None,
+                k_min_bm25=None, in_context=False, dropped_by_budget=False,
+                n_gold=len(it.gold), trace_id=r.trace_id, expect=it.expect,
+                provenance=it.provenance, stopped=True,
+            ))
+            break
         cos, details, sel = _read_trace_metrics(r.trace_id)
         by_id = {d["chunk_id"]: d for d in details if "error" not in d}
         ok = [by_id[c] for c in it.gold if c in by_id]
@@ -357,10 +370,12 @@ def _pct(xs: list[int], q: float) -> int | None:
 def summarize(rows: list[Row], k: int) -> dict:
     # 结构性无解的题**不进任何分母**（P1 §5.2）；单列计数给读的人看。
     uncovered = sum(1 for r in rows if r.not_covered)
-    ans = [r for r in rows if r.expect != "abstain" and not r.not_covered]
+    # 🆕 v1.1：被急停打断的题同样**不进分母**，单列计数。
+    stopped = sum(1 for r in rows if r.stopped)
+    ans = [r for r in rows if r.expect != "abstain" and not r.not_covered and not r.stopped]
     n = len(ans)
     if not n:
-        return {"not_covered": uncovered}
+        return {"not_covered": uncovered, "stopped": stopped}
     ks = [r.k_min_to_enter for r in ans if r.k_min_to_enter is not None]
     demoted = [r for r in ans if r.fusion_delta is not None and r.fusion_delta > 0]
     helped = [r for r in ans if r.fusion_delta is not None and r.fusion_delta < 0]
@@ -379,6 +394,7 @@ def summarize(rows: list[Row], k: int) -> dict:
         "fusion_neutral": len([r for r in ans if r.fusion_delta == 0]),
         "k_p50": _pct(ks, 0.5), "k_p80": _pct(ks, 0.8), "k_max": max(ks) if ks else None,
         "not_covered": uncovered,
+        "stopped": stopped,
     }
 
 

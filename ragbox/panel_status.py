@@ -19,11 +19,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+from . import config
 from .pipeline import JUDGE_GEN_DEFAULT
 
-ROOT = Path(__file__).resolve().parent.parent
-RUNS_DIR = ROOT / "data" / "probe-runs"
-TRACES_DIR = ROOT / "data" / "traces"
+# ⚠️ 必须跟 `RAGBOX_HOME` 走：写死 ROOT/data 时，沙箱/临时目录里会**读错产物**
+#    （v1.1 的 Web UI 全部跑在临时 HOME 下，这个洞会直接让状态行说谎）。
+RUNS_DIR = config.DATA / "probe-runs"
+TRACES_DIR = config.TRACE_DIR
 
 SC_PREFIX = "sc_funnel_probe__"
 JUDGE_PREFIX = "judge_fixed_dim_probe__"
@@ -171,6 +173,16 @@ def judge_reading(tid: str) -> dict | None:
 
 
 # ---------------------------------------------------------------- 一行
+def _run_status(tid: str) -> str:
+    """这条 trace 的 `run.status`。读不到 ⇒ 空串（当"不知道"，不当"已完成"）。"""
+    try:
+        p = TRACES_DIR / f"{tid}.jsonl"
+        with p.open(encoding="utf-8") as f:
+            return json.loads(f.readline()).get("status") or "completed"
+    except Exception:                          # noqa: BLE001
+        return ""
+
+
 def render_status(tid: str) -> str:
     """`ask` / `report` 共用的一行，**三段**：SC / 固定维度 judge / 内建判读。
 
@@ -184,7 +196,9 @@ def render_status(tid: str) -> str:
 
     parts: list[str] = []
     if not scs:
-        parts.append(f"SC 未跑（按需 python eval/sc_funnel_probe.py {tid} --n 3）")
+        # 不印 `python eval/...` 命令：公开仓没有 `eval/`，照着敲就是死路。
+        # 探针怎么跑写在项目内部的命令文档里，不占上屏这一行。
+        parts.append("SC 未跑")
     elif len(scs) == 1:
         s = scs[0]
         parts.append(f"SC {s['verdict']}（n={s['n']} · 单轮，不可作稳定读数 · {s['artifact']}）")
@@ -196,7 +210,7 @@ def render_status(tid: str) -> str:
     # 🔴 付费探针这条线**必须带「固定维度」限定词**：内建判读也常被叫作 judge，
     #    不限定就会重现 A 的 7/7 误导（行说「未跑」，答案里其实判过）。
     if not j:
-        parts.append(f"固定维度 judge 未跑（按需 python eval/judge_fixed_dim_probe.py {tid} --n 3）")
+        parts.append("固定维度 judge 未跑")
     else:
         parts.append(f"固定维度 judge R_q={j['stable']}/{j['valid']}"
                      f"（{j['model']} · n={j['n']} · {j['artifact']}）")
@@ -212,4 +226,5 @@ def render_status(tid: str) -> str:
         parts.append("内建判读 无记录（该 trace 没有判读事件）")
     else:
         parts.append("内建判读 不可读（trace 读不到）")
-    return "📺 读数：" + " · ".join(parts)
+    head = "⛔ 已停止 · " if _run_status(tid) == "stopped" else ""
+    return head + "📺 读数：" + " · ".join(parts)

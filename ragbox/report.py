@@ -121,14 +121,23 @@ def _cfg_bits(run: dict) -> list[str]:
     return bits
 
 
-def build_report(events: list[dict]) -> dict:
-    """**纯函数**：一条 trace 的事件 → 一份体检单（dict）。判据 §5。"""
+def build_report(events: list[dict], judge_sidecar: dict | None = None) -> dict:
+    """**纯函数**：一条 trace 的事件 → 一份体检单（dict）。判据 §5。
+
+    `judge_sidecar`：后置判读（`data/judges/<tid>.json` 的一条 verdict）。
+    ⚠️ 只在 trace 自己**没有** `judge` 事件时才用它 —— 一次运行内联的判读
+    永远优先于事后补的；两者都在时用 `judge.posthoc` 区分。
+    """
     run = _last(events, "run") or {}
     q_ev = _last(events, "query")
     query = (q_ev or {}).get("raw") or run.get("query") or ""
     trace_id = (run.get("trace_id") or (events[0].get("trace_id") if events else "") or "")
 
     judge = _last(events, "judge")
+    posthoc = False
+    if judge is None and isinstance(judge_sidecar, dict) and judge_sidecar:
+        judge = judge_sidecar
+        posthoc = True
     routes = _main_retrieves(events)
     fuse = _last(events, "fuse")
     scope = _last(events, "scope")
@@ -282,11 +291,21 @@ def build_report(events: list[dict]) -> dict:
             "n_after_dedupe": (judge or {}).get("n_after_dedupe"),
             "merged": (judge or {}).get("merged") or [],
             "out_of_range": (judge or {}).get("out_of_range") or [],
+            # 🆕 v1.1：后置判读（旁路文件 / UI 的按钮）—— 让读的人一眼看出
+            #    「这是运行时就判的」还是「事后补的一次观测」。
+            "posthoc": posthoc,
+            "judged_at": (judge or {}).get("judged_at"),
+            "parsed": (judge or {}).get("parsed", True),
         },
+        # 🆕 v1.1：停止状态。**缺省 = "completed"**（老 trace 没有这个字段）。
+        #    ⚠️ 与 `ok` 是两回事：`ok` 说"阶段齐不齐"，`status` 说"是不是被停的"。
+        "status": run.get("status") or "completed",
+        "stop": _last(events, "stop") or {},
         "ok": not missing,
         "missing": missing,
         "config": {
             "k": run.get("k"), "budget_chars": run.get("budget_chars"),
+            "min_sim": run.get("min_sim"),          # 🆕 next_actions 要用
             "strip_scope": run.get("strip_scope", "absent"),
             "tie_gap": run.get("tie_gap", "absent") if "tie_gap" in run else "absent",
             "index_fp": run.get("index_fp"), "n_chunks": run.get("n_chunks"),
@@ -357,7 +376,13 @@ def render(rep: dict) -> str:
     if cfg.get("cfg_bits"):
         L.append("   " + " ".join(cfg["cfg_bits"])
                  + f" · 索引 {_n(cfg.get('index_fp'))}（{_n(cfg.get('n_chunks'))} 块）")
-    if not rep["ok"]:
+    if rep.get("status") == "stopped":
+        st = rep.get("stop") or {}
+        L.append(f"   ⛔ 已停止（{st.get('reason')}）· 最后阶段 {st.get('last_stage')}"
+                 f" · 步数 {st.get('steps')} · token≈{st.get('tokens_est')}"
+                 f" · 用时 {st.get('elapsed_s')}s")
+        L.append("   ⚠️ 这不是一次完整查询：下面是**停止前**已经发生的事。")
+    elif not rep["ok"]:
         L.append(f"   ⚠️ 这条 trace 缺少阶段：{'、'.join(rep['missing'])}"
                  " ⇒ 体检单只能给到这里，**不许替它补数**")
     if not gen:
@@ -545,6 +570,10 @@ def render_judge(rep: dict) -> str:
     L = ["【判读】模型排序意见 —— **未经校验**；只**排序**，**不改挑选**（块编号与正文都没动）",
          f"  判读模型：{_m}（{_rel}）",
          "  排序（模型意见，非结论）：" + " → ".join(str(x) for x in j["rank"])]
+    if j.get("posthoc"):
+        L.append("  ⓘ 后置判读（"
+                 + (j.get("judged_at") or "时间未记")
+                 + "）：在那次运行的**冻结答案**上补判，没有重跑检索/挑选；trace 本身未改")
     if j.get("why"):
         L.append(f"  理由（模型的话，非答案）：{j['why']}")
     if j.get("n_in") is not None and j.get("n_after_dedupe") is not None \

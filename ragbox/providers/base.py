@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 import requests
 
+from .. import guard
+
 
 @dataclass
 class ProviderInfo:
@@ -68,10 +70,21 @@ def post_json(
     delay = 1.0
     last: Exception | None = None
     for attempt in range(retries):
+        # 🆕 v1.1 框架级刹车：**每次尝试前**都查哨兵与预算。
+        #    没有活动 Guard（老调用方 / 只读命令）时是零开销的 no-op。
+        g = guard.current()
+        if g is not None:
+            g.before_model(tag)
+        timeout_eff = g.http_timeout(timeout) if g is not None else timeout
         try:
-            r = requests.post(url, json=payload, headers=headers, timeout=timeout)
+            if g is not None:
+                g.note_prompt(payload)
+            r = requests.post(url, json=payload, headers=headers, timeout=timeout_eff)
             if r.status_code == 200:
-                return r.json()
+                data = r.json()
+                if g is not None:
+                    g.note_response(data)
+                return data
             if r.status_code in (408, 429, 500, 502, 503, 504):
                 last = RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
             else:
@@ -79,6 +92,10 @@ def post_json(
         except requests.RequestException as e:
             last = e
         if attempt < retries - 1:
-            time.sleep(delay)
+            # 退避也要能被停：不能一觉睡 16 秒，期间喊停没人应
+            if g is not None:
+                g.interruptible_sleep(delay)
+            else:
+                time.sleep(delay)
             delay = min(delay * 2, 16.0)
     raise RuntimeError(f"{tag} 重试 {retries} 次仍失败：{last}")

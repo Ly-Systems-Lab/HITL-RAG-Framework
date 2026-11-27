@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import sys
+import time
 
 
 def _fix_console() -> None:
@@ -269,16 +270,70 @@ def _ask_from_trace(a, box) -> int:
 
 
 def cmd_ask(a) -> int:
+    """入口层：`--json` 时把 stdout 让给协议，人读输出全走 stderr。
+
+    ⚠️ worker 协议要求 **stdout 恰好一个 JSON 对象**；任何 `print` 混进去都会毁掉它。
+    """
+    if getattr(a, "json", False):
+        real = sys.stdout
+        sys.stdout = sys.stderr
+        try:
+            return _cmd_ask_impl(a, json_out=real)
+        finally:
+            sys.stdout = real
+    return _cmd_ask_impl(a, json_out=None)
+
+
+def _emit_ask_json(out, r, status: str) -> None:
+    """worker 的唯一一行 stdout。"""
+    payload = {
+        "schema_version": 1,
+        "status": status,
+        "trace_id": r.trace_id,
+        "trace_path": (str(r.trace_path) if r.trace_path else None),
+        "query": r.query,
+        "answer": r.answer,
+        "abstained": r.abstained,
+        "abstain_reason": r.abstain_reason,
+        "picked": r.picked,
+        "top_sim": r.top_sim,
+        "elapsed_ms": r.elapsed_ms,
+        "n_contexts": len(r.contexts),
+        "stop": r.stop or None,
+        "error": None,
+        "exit_code": 3 if status == "stopped" else 0,
+    }
+    out.write(json.dumps(payload, ensure_ascii=False) + "\n")
+    out.flush()
+
+
+def _cmd_ask_impl(a, json_out=None) -> int:
     from .providers import make_embedder, make_generator
+
+    # `--gen ""` 在 PowerShell 里会被吞成「没给值」⇒ 用显式开关
+    if getattr(a, "no_gen", False):
+        a.gen = None
     from .pipeline import RagBox
     from .rewrite import make_rewriter
 
     if not a.query and not getattr(a, "from_trace", None):
         print("🔴 缺少 query（或用 `--from-trace TRACE_ID` 从已有 trace 组装）")
-        return 1
+        if json_out is not None:
+            json_out.write(json.dumps(
+                {"schema_version": 1, "status": "error", "error": "缺少 query",
+                 "exit_code": 2}, ensure_ascii=False) + "\n")
+            json_out.flush()
+        return 2
 
     box = RagBox(a.embed, name=a.name, corpus=getattr(a, "corpus", None))
     if getattr(a, "from_trace", None):
+        if json_out is not None:
+            json_out.write(json.dumps(
+                {"schema_version": 1, "status": "error",
+                 "error": "--from-trace 不支持 --json", "exit_code": 2},
+                ensure_ascii=False) + "\n")
+            json_out.flush()
+            return 2
         return _ask_from_trace(a, box)
     emb = make_embedder(a.embed)
     gen = make_generator(a.gen) if a.gen else None
@@ -296,11 +351,45 @@ def cmd_ask(a) -> int:
     out, why = rw.rewrite(a.query)
     if out != a.query:
         print(f"改写（{rw.name}）：{a.query}\n         → {out}\n         ({why})\n")
+
+    # 🆕 v1.1 worker 协议：进度走 stderr 的 `@@RAGBOX` 行（**永不进 stdout**）。
+    progress = None
+    if json_out is not None:
+        def progress(ev):                   # noqa: E306
+            keep = {k: ev[k] for k in (
+                "trace_id", "stage", "t_ms", "retriever", "k", "n_kept",
+                "n_dropped_by_budget", "abstained", "picked", "skipped",
+                "triggered", "reason",
+            ) if k in ev}
+            sys.stderr.write("@@RAGBOX " + json.dumps(keep, ensure_ascii=False) + "\n")
+            sys.stderr.flush()
+
     r = box.ask(a.query, emb, gen, k=a.k, budget_chars=a.budget, rewriter=rw,
                 use_bm25=not a.no_bm25, min_sim=(None if a.min_sim < 0 else a.min_sim),
                 judge=bool(getattr(a, "judge", False)),
                 judge_gen=getattr(a, "judge_gen", None),
-                gold_chunk_ids=([x for x in a.gold.split(",") if x] if a.gold else None))
+                gold_chunk_ids=([x for x in a.gold.split(",") if x] if a.gold else None),
+                trace_id=getattr(a, "trace_id", None),
+                max_steps=getattr(a, "max_steps", None),
+                max_tokens=getattr(a, "max_tokens", None),
+                max_seconds=getattr(a, "max_seconds", None),
+                strip_scope=bool(getattr(a, "strip_scope", True)),
+                progress=progress)
+
+    # ⛔ 被急停/预算停下：**只说这一件事，不再往下印体检单**。
+    #    继续印会把「没跑到」读成「这一步没有东西」——那是另一种谎。
+    if getattr(r, "status", "completed") == "stopped":
+        st = r.stop or {}
+        rd = st.get("readings") or {}
+        print("=" * 72)
+        print(f"⛔ 已停止（{st.get('reason')}）· 最后阶段 {st.get('last_stage')} "
+              f"· 步数 {rd.get('steps')} · token≈{rd.get('tokens_est')} "
+              f"· 用时 {rd.get('elapsed_s')}s")
+        print(f"   部分 trace 已落盘：{r.trace_id}（**这不是一次完整查询**）")
+        print("=" * 72)
+        if json_out is not None:
+            _emit_ask_json(json_out, r, "stopped")
+        return 3
 
     # 🩺 **体检单**：**把刚落盘的那份 trace 再读回来**算 —— 与 `ragbox report <id>`
     #    走**字面同一条路径**（教条①：重放工具必须与生产路径同构）。
@@ -414,6 +503,70 @@ def cmd_ask(a) -> int:
         print("⚠️ 上面那些 `参照` 分怎么读（漏了就是假精度）：")
         print("\n".join(caveat_lines()))
         print("=" * 72)
+    if json_out is not None:
+        _emit_ask_json(json_out, r, "completed")
+    return 0
+
+
+def cmd_ui(a) -> int:
+    """轻量 Web UI：看 trace、提问、按急停。**只绑本机**。"""
+    from .webui import UiConfig, run_server
+    cfg = UiConfig(
+        host=a.host, port=a.port, embed=a.embed,
+        gen=(None if getattr(a, "no_gen", False) else a.gen),
+        corpus=a.corpus, k=a.k, budget=a.budget, min_sim=a.min_sim,
+        judge=bool(a.judge), judge_gen=a.judge_gen,
+        max_steps=a.max_steps, max_tokens=a.max_tokens,
+        max_seconds=a.max_seconds, grace_seconds=a.grace_seconds,
+        open_browser=a.open,
+    )
+    run_server(cfg)
+    return 0
+
+
+def cmd_stop(a) -> int:
+    """框架级急停：写 / 清 / 看 STOP 哨兵。**零模型、只碰一个文件。**
+
+    ⚠️ 它不是 UI 的按钮实现 —— 按钮只是调用它的一个触发器。
+       无头跑、别人起的进程，只要写同一个哨兵，同样停。
+    """
+    from . import guard
+
+    if getattr(a, "status", False):
+        st = guard.stop_status()
+        if getattr(a, "json", False):
+            print(json.dumps(st, ensure_ascii=False))
+        elif st["present"]:
+            print(f"哨兵：{st['path']}")
+            print(json.dumps(st["sentinel"], ensure_ascii=False, indent=2))
+        else:
+            print(f"没有哨兵（{st['path']}）")
+        return 0
+
+    if getattr(a, "clear", False):
+        sid = getattr(a, "stop_id", None)
+        ok = guard.clear_stop(sid)
+        if getattr(a, "json", False):
+            print(json.dumps({"cleared": ok, "stop_id": sid}, ensure_ascii=False))
+        else:
+            print("已清除哨兵" if ok else "没有可清除的哨兵（或 stop_id 不匹配）")
+        return 0
+
+    scope = ("trace" if getattr(a, "trace", None)
+             else ("pid" if getattr(a, "pid", None) else "all"))
+    rec = guard.write_stop(
+        scope=scope,
+        trace_id=getattr(a, "trace", None),
+        pid=getattr(a, "pid", None),
+        reason=getattr(a, "reason", "") or "user stop",
+        requested_by="cli",
+    )
+    if getattr(a, "json", False):
+        print(json.dumps(rec, ensure_ascii=False))
+    else:
+        print(f"⛔ 已写哨兵：{guard.stop_path()}")
+        print(f"   stop_id={rec['stop_id']}  scope={rec['scope']}")
+        print("   运行中的下一个检查点会停下；清除用 `ragbox stop --clear`")
     return 0
 
 
@@ -421,7 +574,7 @@ def cmd_report(a) -> int:
     """把一条 trace 翻译成体检单。**零模型 · 只读 · 不写盘。**"""
     from .report import (build_report, render as render_report, render_answer,
                            render_blocks, render_judge)
-    from .trace import list_traces, read_trace
+    from .trace import list_traces, read_judge, read_trace
 
     tid = a.trace_id
     if not tid:
@@ -435,7 +588,8 @@ def cmd_report(a) -> int:
     except FileNotFoundError:
         print(f"没有这条 trace：{tid}")
         return 1
-    rep = build_report(events)
+    # 后置判读在旁路文件里 —— 与 UI 走同一个合并口径（trace 优先，旁路补缺）
+    rep = build_report(events, judge_sidecar=read_judge(tid))
     if a.json:
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
@@ -463,42 +617,84 @@ def cmd_report(a) -> int:
 
 
 def cmd_judge(a) -> int:
+    """入口层：`--json` 时把 stdout 让给协议（worker 用），人读输出全走 stderr。"""
+    if getattr(a, "json", False):
+        real = sys.stdout
+        sys.stdout = sys.stderr
+        try:
+            return _cmd_judge_impl(a, json_out=real)
+        finally:
+            sys.stdout = real
+    return _cmd_judge_impl(a, json_out=None)
+
+
+def _cmd_judge_impl(a, json_out=None) -> int:
     """🆕 **在一条已有 trace 上跑判读步** —— 后置一次模型调用，**不改那次的挑选**。
 
     🚩 为什么要这个命令、而不是重跑 `ask`：重跑会**换一批块**（挑选有 run-to-run 抖动），
     只有在**那条 trace 冻结的 `answer`** 上判，评的才是**那一次**。
-    ⚠️ 它**只打印、不写任何 trace**（不污染 trace 库）。
+
+    ✅ v1.1：结果落**旁路文件** `data/judges/<tid>.json`（`--no-write` 可关）。
+       **trace 本身一个字节不动** —— 它是那次运行的记录，后置判读是另一件事。
     """
-    from .pipeline import (JUDGE_GEN_DEFAULT, JUDGE_SYSTEM, _build_judge_prompt,
+    from .pipeline import (JUDGE_SYSTEM, _build_judge_prompt,
                            contexts_from_answer, dedupe_within, parse_judge)
     from .providers import make_generator
-    from .trace import list_traces, read_trace
+    from .trace import list_traces, read_trace, write_judge
+
+    def _fail(msg: str, tid: str | None = None) -> int:
+        print(msg)
+        if json_out is not None:
+            json_out.write(json.dumps(
+                {"schema_version": 1, "status": "error", "trace_id": tid,
+                 "error": msg}, ensure_ascii=False) + "\n")
+        return 1
 
     tid = a.trace_id
     if not tid:
         rows = list_traces(limit=1)
         if not rows:
-            print("还没有 trace。先跑一次 `ragbox ask`。")
-            return 1
+            return _fail("还没有 trace。先跑一次 `ragbox ask`。")
         tid = rows[0]["trace_id"]
     try:
         events = read_trace(tid)
     except FileNotFoundError:
-        print(f"没有这条 trace：{tid}")
-        return 1
+        return _fail(f"没有这条 trace：{tid}", tid)
     sel = next((e for e in events if e.get("stage") == "select"), None)
     answer = (sel or {}).get("answer") or ""
     if not answer:
-        print(f"这条 trace 没有答案（未跑选择步 / 弃答）⇒ 没得判：{tid}")
-        return 1
+        return _fail(f"这条 trace 没有答案（未跑选择步 / 弃答）⇒ 没得判：{tid}", tid)
     run = next((e for e in events if e.get("stage") == "run"), {})
     query = run.get("query") or ""
 
     chosen = contexts_from_answer(answer)
     deduped, merged = dedupe_within(chosen)
+    if not deduped:
+        return _fail(f"答案里解析不出块（`[N]` 行缺失）⇒ 没得判：{tid}", tid)
     gen = make_generator(a.gen)
     raw = gen.generate(_build_judge_prompt(query, deduped), system=JUDGE_SYSTEM)
     rank, why, oor, parsed = parse_judge(raw, [c.rank for c in deduped])
+
+    verdict = {
+        "schema_version": 1,
+        "trace_id": tid,
+        "judged_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "spec": gen.info.spec,
+        "same_model_as_select": bool(run.get("gen_spec")
+                                     and gen.info.spec == run.get("gen_spec")),
+        "query": query,
+        "n_in": len(chosen),
+        "n_after_dedupe": len(deduped),
+        "merged": [{"kept": x, "dropped": y, "ratio": r} for x, y, r in merged],
+        "rank": rank,
+        "why": why,
+        "out_of_range": oor,
+        "parsed": parsed,
+        "raw": raw[:4000],
+    }
+    jp = None
+    if getattr(a, "write", True):
+        jp = write_judge(tid, verdict)
 
     print("=" * 72)
     print(f"判读（后置一次调用 · **模型排序意见，未经校验** · 不改那次的挑选）· {tid}")
@@ -518,7 +714,16 @@ def cmd_judge(a) -> int:
         print(f"⚠️ 模型报了不存在的块号：{oor}（没有静默丢掉）")
     if not parsed:
         print("⚠️ 输出里没有 `RANK:` 行 ⇒ 上面的顺序只是**兜底**（按原挑选顺序），不算判读结果")
+    print(f"已记入旁路：{jp}（trace 未改）" if jp is not None
+          else "（--no-write：本次只打印，没有落盘）")
     print("=" * 72)
+
+    if json_out is not None:
+        json_out.write(json.dumps({
+            "schema_version": 1, "status": "ok", "trace_id": tid,
+            "judge": verdict,
+            "judge_path": (str(jp) if jp is not None else None),
+        }, ensure_ascii=False) + "\n")
     return 0
 
 
@@ -1497,6 +1702,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("query", nargs="?", default=None)
     p.add_argument("--embed", default="qwen:text-embedding-v4")
     p.add_argument("--gen", default=None, help="如 qwen:qwen-plus / deepseek:deepseek-chat / ollama:qwen2.5:7b-instruct")
+    # ⚠️ PowerShell 会把 `--gen ""` 的空字符串吞掉（报 "expected one argument"）⇒ 给显式开关
+    p.add_argument("--no-gen", action="store_true",
+                   help="只检索、不调用生成模型（等价于不给 --gen）")
     p.add_argument("--name", default=None)
     p.add_argument("--corpus", default=None,
                    help="收窄检索的组件（逗号分隔）：projects / memory-core / memory-live；"
@@ -1512,6 +1720,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--rewrite", default=_RW_DEFAULT,
                    help="改写器：none / intent（默认）/ rule / strip")
     p.add_argument("--no-bm25", action="store_true")
+    # 🆕 v1.1：让 UI 的 next_actions 能表达「关掉范围词剥离重跑」。
+    #    默认仍是开 ⇒ 默认路径与 v0.1 一致（`run` 里本来就记 `strip_scope`）。
+    p.add_argument("--strip-scope", action=argparse.BooleanOptionalAction, default=True,
+                   help="范围词剥离（默认开）；--no-strip-scope 关掉")
     # 🆕 L0（提案 P1/P2）：零模型从已有 trace 的池子按篮子组装
     p.add_argument("--from-trace", default=None,
                    help="零模型：从已有 trace 的池子组装，不重跑检索")
@@ -1531,7 +1743,55 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--judge-gen", default=None,
                    help="🆕 判读用哪个模型（默认 deepseek:deepseek-flash —— "
                         "**故意与 --gen 不同**，免得「判读与挑选一致」变成自己跟自己的自洽）")
+    # 🆕 v1.1 框架级刹车。默认全不限 ⇒ 与 v0.1 行为一致（trace 也不多任何字段）。
+    p.add_argument("--max-steps", type=int, default=None,
+                   help="总动作预算（每个检查点 +1，含每次 HTTP 尝试）")
+    p.add_argument("--max-tokens", type=int, default=None,
+                   help="token 估算预算（cjk-v1 · advisory，不是 provider 真实用量）")
+    p.add_argument("--max-seconds", type=float, default=None,
+                   help="墙钟预算（秒）；超时会同时压缩单次 HTTP timeout")
+    p.add_argument("--trace-id", default=None,
+                   help="指定 trace id（UI worker 用，便于提前把 job 与 trace 对上）")
+    p.add_argument("--json", action="store_true",
+                   help="stdout 只输出**一个** JSON 对象；人读日志一律走 stderr")
     p.set_defaults(func=cmd_ask)
+
+    p = sub.add_parser("stop", help="⛔ 框架级急停：写 STOP 哨兵（所有运行的写动作前都会查）")
+    p.add_argument("--status", action="store_true", help="只查看当前哨兵")
+    p.add_argument("--clear", action="store_true", help="清除哨兵")
+    p.add_argument("--stop-id", default=None, help="与 --clear 连用：只清这一条")
+    p.add_argument("--trace", default=None, help="只停这一条 trace")
+    p.add_argument("--pid", type=int, default=None, help="只停这个进程")
+    p.add_argument("--reason", default="", help="停止原因（会写进 trace 的 stop 事件）")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("ui", help="🖥️ 轻量 Web UI：trace 阅读 + 提问 + 急停（只绑本机）")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="只允许回环地址（127.0.0.1 / localhost / ::1）")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--open", action="store_true", help="启动后打开浏览器")
+    p.add_argument("--embed", default="qwen:text-embedding-v4")
+    p.add_argument("--gen", default="qwen:qwen-plus")
+    # ⚠️ PowerShell 会吞掉 `--gen ""` ⇒ 用这个开关切到「只检索」
+    p.add_argument("--no-gen", action="store_true",
+                   help="只检索、不调用选择/标签模型（等价于不给 --gen）")
+    p.add_argument("--corpus", default=None)
+    p.add_argument("-k", type=int, default=8)
+    p.add_argument("--budget", type=int, default=8000)
+    p.add_argument("--min-sim", type=float, default=0.30)
+    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=True,
+                   help="ask 时顺带判读；关掉不影响 UI 的「对已挑中的块跑判读」按钮")
+    # 🆕 判读按钮用哪个模型 —— 必须与**选择**模型分开：同一个模型自评不算互证
+    p.add_argument("--judge-gen", default=None,
+                   help="UI 的判读按钮用哪个模型（默认 JUDGE_GEN_DEFAULT，与 --gen 无关）")
+    # UI 默认**有限预算**：熔断要自动，不能只靠人按（CLI 默认仍不限）
+    p.add_argument("--max-steps", type=int, default=60)
+    p.add_argument("--max-tokens", type=int, default=500000)
+    p.add_argument("--max-seconds", type=float, default=600.0)
+    p.add_argument("--grace-seconds", type=float, default=8.0,
+                   help="急停宽限期：超过才 terminate / kill")
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser("judge", help="🆕 在一条已有 trace 上跑「判读」：模型的排序意见（未经校验）")
     p.add_argument("trace_id", nargs="?", default=None)
@@ -1540,6 +1800,12 @@ def main(argv: list[str] | None = None) -> int:
     from .pipeline import JUDGE_GEN_DEFAULT as _JGD
     p.add_argument("--gen", default=_JGD,
                    help=f"判读用哪个模型（默认 {_JGD} —— 与挑选不同）")
+    # ⚠️ 用 BooleanOptionalAction：`--write`（默认）与 `--no-write` **两个拼写都认**。
+    #    之前只注册了 `--no-write`，而 worker 拼的是 `--write` ⇒ rc=2「unrecognized arguments」。
+    p.add_argument("--write", action=argparse.BooleanOptionalAction, default=True,
+                   help="把结果写进旁路文件 data/judges/<tid>.json（默认写；--no-write 只打印）")
+    p.add_argument("--json", action="store_true",
+                   help="stdout 只出一行 JSON（worker 协议；人读输出走 stderr）")
     p.set_defaults(func=cmd_judge)
 
     p = sub.add_parser("golds", help="列出评测集（历史题目在哪看）")
@@ -1713,7 +1979,14 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_providers)
 
     a = ap.parse_args(argv)
-    return a.func(a)
+    # 框架级停止：任何命令在写盘/调模型前都可能抛 `Stopped`。
+    # `ask` 自己把它变成部分 trace；其余命令在这里统一收口，退出码 3。
+    from . import guard as _guard
+    try:
+        return a.func(a)
+    except _guard.Stopped as e:
+        print(f"⛔ 已停止：{e.reason} @ {e.last_stage or '—'}", file=sys.stderr)
+        return 3
 
 
 if __name__ == "__main__":

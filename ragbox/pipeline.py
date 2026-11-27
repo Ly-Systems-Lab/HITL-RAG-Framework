@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, guard
 from .ingest import Chunk, build_chunks
 from .literal import literal_terms
 from .literal import rank as literal_rank
@@ -24,7 +24,7 @@ from .scope import SCOPE_STRIP_DEFAULT, SCOPE_WIDE_K, pick_scope_word, strip_ter
 from .providers import Embedder, Generator, make_embedder, make_generator
 from .scale import lang_class
 from .store import BM25Index, VectorIndex, fingerprint_of, normalize_rows
-from .trace import Tracer
+from .trace import Tracer, new_trace_id
 
 # ①层（脚本关键词检索）用哪个匹配模式：**OR**。
 # 预注册在 §7 I.3 C3：OR 与 AND 的结果完全不同，**主判据用 OR**、AND 同时记录作对照。
@@ -472,6 +472,11 @@ class AskResult:
     # 🚩 空列表 = **这一轮没跑判读步**（`judge=False`，默认）—— 不是"判读说没有"。
     judge_rank: list[int] = field(default_factory=list)
     judge_why: str = ""                               # 判读的那一行理由（**不进正文**）
+    # 🆕 v1.1：被急停/预算停下时 = "stopped"，其余 = "completed"。
+    #    ⚠️ 这是 **AskResult 的字段**，不是 trace 的必填字段 ——
+    #    正常完成的 trace 里 `run` **不出现** `status`（保持 v0.1 逐字节同形）。
+    status: str = "completed"
+    stop: dict = field(default_factory=dict)          # stop 事件的载荷（stopped 时才有）
 
 
 # ---------------------------------------------------------------- 建索引
@@ -919,6 +924,131 @@ class RagBox:
         generator: Generator | None = None,
         *,
         k: int = 8,
+        budget_chars: int = 8000,
+        use_bm25: bool = True,
+        min_sim: float | None = 0.30,
+        gold_chunk_ids: list[str] | None = None,
+        rewriter=None,
+        tag_profile: str = TAG_PROFILE,
+        trace: bool = True,
+        probe: list[str] | None = None,
+        strip_scope: bool = SCOPE_STRIP_DEFAULT,
+        extra_queries: list[str] | None = None,
+        max_picks: int | None = None,
+        tie_gap: float | None = TIE_GAP_DEFAULT,
+        judge: bool = False,
+        judge_gen: str | None = None,
+        # 🆕 v1.1 框架级刹车（默认全 None ⇒ 默认路径与 v0.1 逐字节一致）
+        trace_id: str | None = None,
+        max_steps: int | None = None,
+        max_tokens: int | None = None,
+        max_seconds: float | None = None,
+        progress=None,
+    ) -> AskResult:
+        """公开入口 = **刹车外壳**。
+
+        流程本体在 `_ask_body`；这里只做四件事：
+          ① 建 Guard + Tracer（trace id 先定，UI 才能提前把 job 和 trace 对上）；
+          ② 激活 Guard；
+          ③ 把 `Stopped` 变成**合法前缀**，而不是让异常穿出去；
+          ④ 保证「停止后唯一的写盘」就是这条部分 trace。
+        """
+        emb = embedder or make_embedder(self.embed_spec)
+        gen = generator
+        tid = trace_id or new_trace_id()
+        g = guard.Guard(
+            max_steps=max_steps, max_tokens=max_tokens,
+            max_seconds=max_seconds, trace_id=tid,
+        )
+        _run_meta: dict = {}
+        if getattr(self, "corpus", None):
+            _run_meta["corpus"] = list(self.corpus)
+        _gmeta = g.as_run_meta()
+        if _gmeta:
+            # ⚠️ 只在真的设了预算时才加这个键 —— 否则默认 trace 就多一个字段了
+            _run_meta["guard"] = _gmeta
+        tr = Tracer(
+            query,
+            trace_id=tid,
+            progress=progress,
+            embed_spec=emb.info.spec,
+            gen_spec=(gen.info.spec if gen else None),
+            index_fp=self.vector.fingerprint(),
+            n_chunks=len(self.vector.chunks),
+            k=k,
+            budget_chars=budget_chars,
+            min_sim=min_sim,
+            strip_scope=bool(strip_scope),
+            tie_gap=tie_gap,
+            **_run_meta,
+        )
+        # 停止时能拿到的「最后已知状态」。默认值 = 还没走到那一步。
+        state: dict = {
+            "answer": "", "contexts": [], "abstained": False, "top_sim": 0.0,
+            "picked": [], "why": "", "abstain_reason": "", "tags": {},
+            "judge_rank": [], "judge_why": "",
+        }
+        t0 = time.perf_counter()
+        try:
+            with guard.activate(g):
+                return self._ask_body(
+                    query, embedder=emb, generator=gen,
+                    k=k, budget_chars=budget_chars, use_bm25=use_bm25,
+                    min_sim=min_sim, gold_chunk_ids=gold_chunk_ids,
+                    rewriter=rewriter, tag_profile=tag_profile, trace=trace,
+                    probe=probe, strip_scope=strip_scope,
+                    extra_queries=extra_queries, max_picks=max_picks,
+                    tie_gap=tie_gap, judge=judge, judge_gen=judge_gen,
+                    tr=tr, g=g, state=state,
+                )
+        except guard.Stopped as e:
+            return self._stopped_result(tr, state, e, query, trace, t0)
+
+    def _stopped_result(self, tr, state, e, query, trace, t0) -> AskResult:
+        """把 `Stopped` 变成「合法前缀 + 一条 `stop`」。
+
+        🔴 **停止后只写这一份** —— 它是停止的证据，不是"继续跑"。
+        """
+        tr.mark_run(status="stopped")
+        tr.emit(
+            "stop",
+            reason=e.reason,
+            last_stage=e.last_stage,
+            steps=e.readings.get("steps"),
+            tokens_est=e.readings.get("tokens_est"),
+            model_calls=e.readings.get("model_calls"),
+            elapsed_s=e.readings.get("elapsed_s"),
+            limits=e.readings.get("limits"),
+            sentinel=e.sentinel,
+            partial=True,
+        )
+        path = tr.write(force=True) if trace else None
+        return AskResult(
+            trace_id=tr.trace_id,
+            trace_path=path,
+            query=query,
+            answer=state["answer"],
+            contexts=state["contexts"],
+            abstained=state["abstained"],
+            top_sim=round(float(state["top_sim"]), 4),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000, 1),
+            picked=state["picked"],
+            why=state["why"],
+            abstain_reason=state["abstain_reason"],
+            tags=state["tags"],
+            judge_rank=state["judge_rank"],
+            judge_why=state["judge_why"],
+            status="stopped",
+            stop=e.as_dict(),
+        )
+
+    def _ask_body(
+        self,
+        query: str,
+        embedder: Embedder | None = None,
+        generator: Generator | None = None,
+        *,
+        k: int = 8,
         # 6000 → **8000**：§7 J 实测（两臂同批背靠背）池含 gold 32→35、挑中 gold 29→32，
         # 零模型调用；8000 是本 k 下的封顶（再往上池子仍是 35，因为其余 gold 根本不在池里）。
         budget_chars: int = 8000,
@@ -952,36 +1082,19 @@ class RagBox:
         # deepseek-flash 吧」）。`None` ⇒ 用 `JUDGE_GEN_DEFAULT`（**与挑选不同的那个**）。
         # 🔑 为什么默认要**不同模型**：同模型时"判读与用户一致"不是独立证据（可能是自洽）。
         judge_gen: str | None = None,
+        tr: Tracer | None = None,
+        g: "guard.Guard | None" = None,
+        state: dict | None = None,
     ) -> AskResult:
+        """真正的流程。⚠️ **只由 `ask` 调用**；`tr` / `g` / `state` 由外壳注入。"""
+        assert tr is not None and g is not None and state is not None, \
+            "_ask_body 只能由 ask 调用（tr / g / state 必须由外壳注入）"
         t0 = time.perf_counter()
         emb = embedder or make_embedder(self.embed_spec)
         gen = generator
 
-        _run_meta: dict = {}
-        if getattr(self, "corpus", None):
-            # 🆕 2026-11-08（P1 预注册 §11.5，用户批准）：默认路径的 `index_fp`
-            # **值不变**（重算仍 145593766591），这里只是把「搜了哪几个索引」也记下来。
-            # ⚠️ 老 trace 没有这个键（键不存在，不是空列表）——读的人要能分清。
-            _run_meta["corpus"] = list(self.corpus)
-        tr = Tracer(
-            query,
-            embed_spec=emb.info.spec,
-            gen_spec=(gen.info.spec if gen else None),
-            index_fp=self.vector.fingerprint(),
-            n_chunks=len(self.vector.chunks),
-            k=k,
-            budget_chars=budget_chars,
-            min_sim=min_sim,
-            # 🚩 **配置必须进 trace**：否则"这条 trace 是开关剥离前后跑的"就分不出来，
-            #    而静默漂移正是本项目栽过好几次的那类错（§7 J / §7 N.3b）。
-            strip_scope=bool(strip_scope),
-            # §8o 落生产后**改为永远记**（同 `strip_scope` 的纪律）：
-            # 它现在是默认生效的开关 ⇒ 不记就没法分"这条是开之前还是之后跑的"。
-            # （`None` 也如实记，那正是对照臂的配置。）
-            tie_gap=tie_gap,
-            **_run_meta,
-        )
         tr.emit("query", raw=query)
+        g.checkpoint("query")
         # rewrite 阶段自 Step 1 起就留着空位，现在才真正有内容
         if rewriter is None:
             from .rewrite import DEFAULT, make_rewriter
@@ -994,8 +1107,10 @@ class RagBox:
         if extra_queries:
             _rw_ev["extra_queries"] = list(extra_queries)
         tr.emit("rewrite", **_rw_ev)
+        g.checkpoint("rewrite")
 
         # ---- 1. 查询向量（用改写后的查询）
+        g.checkpoint("embed")
         t = time.perf_counter()
         qvec = np.asarray(emb.embed([q_out])[0], dtype=np.float32)
         gold_ids = list(gold_chunk_ids or [])
@@ -1078,6 +1193,7 @@ class RagBox:
             """
             per, ms = _search(q_text, q_vec, kk)
             for j, eq in enumerate(extra_queries or []):
+                g.checkpoint("embed:extra")
                 t0x = time.perf_counter()
                 evec = np.asarray(emb.embed([eq])[0], dtype=np.float32)
                 per_x, ms_x = _search(eq, evec, kk)
@@ -1088,6 +1204,7 @@ class RagBox:
                                   "elapsed_ms": round((time.perf_counter() - t0x) * 1000, 1)})
             return per, ms
 
+        g.checkpoint("retrieve")
         per_retriever, ret_ms = _with_extra(q_out, qvec, k)
         fused, kept, dropped, used = _assemble(per_retriever, budget_chars)
 
@@ -1125,6 +1242,7 @@ class RagBox:
             scope_ev["query_in"] = q_out
             scope_ev["query_out"] = q_strip
             if word and q_strip != q_out:
+                g.checkpoint("embed:scope")
                 t0_ = time.perf_counter()
                 qvec2 = np.asarray(emb.embed([q_strip])[0], dtype=np.float32)
                 scope_ev["elapsed_ms"] = round((time.perf_counter() - t0_) * 1000, 1)
@@ -1149,6 +1267,7 @@ class RagBox:
         # 目的只有一个：让 eval 能回答「**哪一层单独能救哪些题**」，为下一步的合并提供依据
         # （§4.1 的教训是"先量有没有可捡的东西"，不是先造一台融合机器）。
         if probe:
+            g.checkpoint("probe")
             self._run_probe(probe, query, emb, gen, k, gold_ids, tr)
 
         # ---- 2d. 发**最后一遍**的检索事件（探针层的事件带 `layer`，读者靠它区分）
@@ -1172,6 +1291,7 @@ class RagBox:
                            for r, (i, s) in enumerate(fused, 1)])
 
         # ---- 4. 装配（含预算截断 —— 这里挤掉过多少 gold，一定要看得见）
+        g.checkpoint("assemble")
         tr.emit("assemble", budget_chars=budget_chars, used_chars=used,
                 n_kept=len(kept), n_dropped_by_budget=len(dropped),
                 # 🆕 `lang`（2026-10-14 加 · 用户裁「改 trace 契约」）：这块**送去嵌入**的文本
@@ -1190,6 +1310,11 @@ class RagBox:
             abstain_reason = "低于相似度阈值"
         elif not kept:
             abstain_reason = "无上下文"
+        # 被停时外壳要能回报「停之前已知到哪一步」
+        state["contexts"] = kept
+        state["top_sim"] = top_sim
+        state["abstain_reason"] = abstain_reason
+        state["abstained"] = bool(abstain_reason)
 
         # ---- 6. **选择步**（§2.1c：只挑，不写）
         # 模型只输出块编号；展示正文由 render_picked() 从语料原文拼出。
@@ -1198,6 +1323,7 @@ class RagBox:
         picked: list[int] = []
         why = ""
         if gen is not None and kept and not abstain_reason:
+            g.checkpoint("select")
             t = time.perf_counter()
             raw = gen.generate(_build_select_prompt(query, kept, max_picks),
                                system=SELECT_SYSTEM)
@@ -1230,6 +1356,10 @@ class RagBox:
                     reason=abstain_reason or "未提供筛选模型")
 
         abstained = bool(abstain_reason)
+        state["abstained"] = abstained
+        state["picked"] = picked
+        state["why"] = why
+        state["answer"] = answer
 
         # ---- 6b. 标签步（只给**挑中的**块打标签）
         # 「先挑、后标」：标签是给**用户筛选挑中的块**用的（§2.2d 用户明确），
@@ -1239,6 +1369,7 @@ class RagBox:
         tag_invented: list[str] = []
         tag_out_of_range: list[int] = []
         if gen is not None and picked:
+            g.checkpoint("tag")
             chosen = [c for c in kept if c.rank in set(picked)]
             t = time.perf_counter()
             raw_tag = gen.generate(_build_tag_prompt(query, chosen, tag_profile),
@@ -1252,6 +1383,7 @@ class RagBox:
                     n_tagged=len(chosen), raw=raw_tag)
         else:
             tr.emit("tag", model=None, skipped=True, reason="无挑中的块")
+        state["tags"] = tags
 
         # ---- 6c. **判读步**（🆕 后置 · 2026-10-11）—— 「这几块里，哪块最直接回答了本题」
         #
@@ -1272,6 +1404,7 @@ class RagBox:
                     #    （否则整个 `ask` 会崩在已花掉挑选/标签两次调用的地方，连 trace 都留不下）。
                     jerr = f"判读模型不可用（{spec_j}）：{type(e).__name__}: {e}"
                 if jgen is not None:
+                    g.checkpoint("judge")
                     chosen = [c for c in kept if c.rank in set(picked)]
                     deduped, merged = dedupe_within(chosen)
                     t = time.perf_counter()
@@ -1296,12 +1429,15 @@ class RagBox:
             else:
                 tr.emit("judge", model=None, skipped=True,
                         reason="无挑中的块" if not picked else "未提供筛选模型")
+        state["judge_rank"] = judge_rank
+        state["judge_why"] = judge_why
 
         # ---- 7. gold 对账（仅评测时）
         # 这里记的是【完整名次】而不是 top-k 名次。因为 gold 一定在索引里，
         # 它永远有名次——"未召回"只是名次 > k。完整名次才能回答
         # "要让它进前 3，k 得开到多大"，也就是"错在哪一步、还救不救得回来"。
         if gold_ids:
+            g.checkpoint("gold")
             rv, rb = self._full_ranks(qvec, q_out, use_bm25)
             fused_pos = {i: r for r, (i, _s) in enumerate(fused, 1)}
             details = []
@@ -1327,7 +1463,9 @@ class RagBox:
                 })
             tr.emit("gold", k=k, budget_chars=budget_chars, details=details)
 
-        path = tr.write() if trace else None
+        # ⚠️ `force=True`：trace 是这次运行的**持久记录**。
+        #    停止哨兵若恰好在这时到达，也应当留下「跑完了」的证据，而不是把整条记录丢掉。
+        path = tr.write(force=True) if trace else None
         return AskResult(
             trace_id=tr.trace_id,
             trace_path=path,
