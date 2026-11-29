@@ -4,7 +4,9 @@
 
 > **你只决定「下一步按哪个按钮」，不决定「问什么」和「什么算到了」。**
 
-本文件是**参考实现**，不是规范。它描述框架自带的动作集与执行器；
+本文件是 **RAGBox v1.2 参考实现的操作员契约**：它描述这套实现**实际会怎么回应你**
+（动作集、默认、rc、台账），以及你可以按哪些按钮。换一套实现，以那套实现的输出为准。
+在 RAGBox 仓库内，它是操作员**唯一需要读**的契约文件。
 提问、备注、答案标准始终由人掌握。
 
 ---
@@ -16,11 +18,21 @@
 ② python -m ragbox report <tid> --json            # 读 next_actions
 ③ python -m ragbox act <tid> <action_id> --json   # 真跑
 ④ 用返回的 child.trace_id 回到 ②
+⑤ next_actions 为空 ⇒ 没有按钮可按：**回路结束**，把 trace 交给人
 ```
 
 - `next_actions` 的**列表顺序就是优先级**。
-- **默认以 `report --json` 顶层的 `default_id` 为准**；`next_actions[i].default_eligible`
-  是同一规则的字段化。两者不一致（不应发生）⇒ **停下报告，不要自行选一个**。
+- **默认以 `report --json` 顶层的 `default_id` 为准**。
+  本实现保证：只要有 `default_eligible=true` 的动作，`default_id` 就是
+  `next_actions[0].id`，且它排在最前；没有可默认动作时 `default_id=null`。
+- 一致性判据：`default_id` 必须等于**第一条** `default_eligible=true` 的 id；
+  若没有任何 `default_eligible=true`，`default_id` 必须为 `null`。
+  你看到别的组合 ⇒ **停下报告，不要自行选一个**。
+- 多条 `default_eligible=true` 时，只有 `default_id` 那一条免 `--why`；
+  选其余任何一条仍算**偏离**。
+- `next_actions` 为空**不是错误**：不要 `ask`、不要改问题、不要重试。
+- `report --json` 里的 `clues` 是**给人读的旁注**（预算/范围提示），
+  **不是动作依据**；选动作只看 `next_actions` 与 `default_id`。它可能为空。
 - `disable_scope_strip` 是**移除护栏**的动作（它会换掉整个候选池），**永不作默认**：
   只剩它时 `default_id=null`，执行它也算**偏离**，必须 `--why`。
 - 想偏离默认：**先模拟，再 `act --why`**。
@@ -36,6 +48,10 @@
     （`--why` 是自由文本，程序拦不住它的内容，这条靠自证）。
   - 「算不算审计」由**人/审计者**判定；程序只保证你有没有写 `--why`。
   - `--why` 本身仍是硬门槛：**不写会被拒绝（rc=2）**。
+- 偏离的判定是机械的：`action_id != default_id`。
+  `default_id=null` 时，**任何**动作 id 都不等于它 ⇒ 执行任何动作都算偏离。
+- `--dry-run` 只保证不 spawn、不写台账；**偏离的 `--why` 门槛在 dry-run 之前**，
+  所以偏离动作即使只想 dry-run，也要写 `--why`。
 - 拿不准就先 `act --dry-run --json` 看 `argv`；它**不 spawn、不写台账**。
 
 ## 二、退出码
@@ -47,15 +63,27 @@
 | 2 | 参数错误 / 偏离默认没写 `--why` | 修正调用，不要重试原样 |
 | 3 | 被急停（STOP 哨兵） | **不要绕开**；等人清哨兵 |
 
-> `act --json` 里：`ok` = act 自己是否**接受并执行**了这条命令（被拒绝时 false）；
-> `exit_code` = 本次 act 的退出码（子进程失败时就是子进程的 rc，`child_rc` 与它相同）。
-> **分支一律以 `exit_code` 为准**；`ok=true` 不代表子进程成功。
+`act --json` 的四个字段别混：
+
+| 情形 | `ok` | `exit_code` | `spawned` | `child_rc` |
+|---|---|---|---|---|
+| 子进程成功 | true | 0 | true | 0 |
+| 子进程失败 / 子进程被急停 | true | 子进程 rc（常见 1；急停为 3） | true | 同 `exit_code` |
+| act 自己拒绝或未能启动（无 trace / 无此动作 / 偏离没写 `--why` / spawn 失败） | false | 1 / 2 | false | null |
+| act 预检命中 STOP | false | 3 | false | null |
+| `--dry-run` | true | 0 | false | null |
+
+- shell 看到的**进程退出码等于 `exit_code`**。
+- `ok` 只表示 act **接受并启动**了这条命令；`ok=true` 不代表子进程成功。
+- **分支一律以 `exit_code` 为准**。
 
 ## 三、允许与禁止
 
 **允许**：
 
-- `report` / `traces` / `show` / `diagnose`（只读、零模型、零写盘）；
+- `report` / `traces` / `diagnose`（只读、零模型、零写盘）；
+- `show <tid>`：打印事件时间线（`hits` / `after` 只显示前 `--head` 条，默认 5；
+  其它字段截断 200 字符）；`show <tid> --json` 给完整事件。只供人读，不参与决策；
 - `diagnose --simulate <action_id>`（只嵌入 1 次、零生成、零写盘）；
 - `act`（白名单执行）；`act --dry-run`。
 
