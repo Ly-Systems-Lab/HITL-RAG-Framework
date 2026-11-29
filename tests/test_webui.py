@@ -217,6 +217,12 @@ def main() -> int:
         ck("W8f 没有伪造 trace 文件",
            not (config.TRACE_DIR / f"{trace_id}.jsonl").exists())
         ck("W8g 哨兵已清", not (config.DATA / "STOP.json").exists())
+        j_pub = webui.Job(job_id="pub01", trace_id=job.trace_id, query="q")
+        ck("W8h job.public trace_exists 属实",
+           j_pub.public()["trace_exists"] is True)
+        j_missing = webui.Job(job_id="pub02", trace_id="t-20261127-000000-ffffff", query="q")
+        ck("W8i job.public trace_exists 为假",
+           j_missing.public()["trace_exists"] is False)
 
         # ── W10 零新依赖（AST 扫描）────────────────────────────
         forbidden = {"flask", "fastapi", "aiohttp", "django", "starlette", "uvicorn",

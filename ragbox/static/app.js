@@ -327,6 +327,12 @@ function renderProgress(j) {
     box.appendChild(pre);
   }
   if (j.note) box.appendChild(el('div', 'err', j.note));
+  if (j.state === 'failed') {
+    const errLine = (j.stderr_tail || []).filter(x => x && x.trim()).slice(-1)[0] || '';
+    box.appendChild(el('div', 'err',
+      '任务失败（rc=' + (j.exit_code != null ? j.exit_code : '—') + '）' +
+      (errLine ? '：' + errLine.slice(0, 300) : '——子进程没有留下错误行')));
+  }
 }
 
 async function pollJob() {
@@ -343,9 +349,15 @@ async function pollJob() {
   const s = map[j.state] || ['idle', j.state];
   setState(s[0], s[1]);
 
+  // failed 时目标 trace **不会被创建**；不要再 openTrace（那会弹「没有这条 trace」，
+  // 把真正的子进程错误盖掉）。错误已经由 renderProgress 打在进度区。
+  if (j.state === 'failed') {
+    loadTraces();
+    return;
+  }
   if (j.kind === 'judge') {
-    if (j.trace_id) await openTrace(j.trace_id);
-  } else if (j.trace_id) {
+    if (j.trace_id && j.trace_exists !== false) await openTrace(j.trace_id);
+  } else if (j.trace_id && j.trace_exists !== false) {
     currentTraceId = j.trace_id;
     await openTrace(j.trace_id);
   }

@@ -103,6 +103,8 @@ class Job:
             "started_at": self.started_at,
             "finished_at": self.finished_at,
             "exit_code": self.exit_code,
+            # 前端在 failed/硬停后**不要**去打开一个可能根本不存在的目标 trace
+            "trace_exists": (config.TRACE_DIR / f"{self.trace_id}.jsonl").exists(),
             "result": self.result,
             "stdout_extra": self.stdout_extra[-20:],
             "stderr_tail": self.stderr_tail[-40:],
