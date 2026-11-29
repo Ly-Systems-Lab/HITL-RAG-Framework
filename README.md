@@ -8,11 +8,11 @@
 
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-0A7EA4?style=flat-square">
-  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32?style=flat-square">
-  <img alt="Dependencies" src="https://img.shields.io/badge/dependencies-2-lightgrey?style=flat-square">
-  <img alt="Zero API key" src="https://img.shields.io/badge/demo-zero%20API%20key-brightgreen?style=flat-square">
-  <img alt="Local only" src="https://img.shields.io/badge/network-127.0.0.1%20only-6A1B9A?style=flat-square">
+  <a href="https://github.com/Ly-Systems-Lab/HITL-RAG-Framework/releases/tag/v1.1.0"><img alt="Version 1.1.0" title="v1.1.0" src="https://img.shields.io/badge/version-1.1.0-0A7EA4?style=flat-square"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" title="代码许可：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32?style=flat-square"></a>
+  <a href="requirements.txt"><img alt="Dependencies: 2" title="依赖：numpy + requests" src="https://img.shields.io/badge/dependencies-2-lightgrey?style=flat-square"></a>
+  <a href="#60-秒跑通零-api-key"><img alt="Demo: zero API key" title="60 秒跑通（零 API key）" src="https://img.shields.io/badge/demo-zero%20API%20key-brightgreen?style=flat-square"></a>
+  <a href="#本地-web-ui-v11"><img alt="Network: 127.0.0.1 only" title="本地 Web UI：只绑回环" src="https://img.shields.io/badge/network-127.0.0.1%20only-6A1B9A?style=flat-square"></a>
 </p>
 
 > **v1.1**：CLI + 一个只绑定本机的轻量 Web UI —— 看 trace、提问、按急停。
@@ -109,7 +109,8 @@ python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge
   并校验 Host / Origin。没有账号、没有云同步。
 - 左侧是历史 trace，右侧是这一次的**漏斗**。候选池默认折叠，点任一块看**全文** ——
   正文按 `chunk_id` 从**当前索引**读取（不是 trace 冻结的原文，页面上有标注）。
-- 「下一步」按钮是**机械派生、零模型调用**：加预算 / 加 k / 加选择器 / 跑判读 / 重跑。
+- 「下一步」按钮由 trace **机械派生**：加预算 / 加 k / 加选择器 / 跑判读 / 重跑。
+  其中「加选择器」「跑判读」会**实际调用模型**（重跑会多一次选择或判读）。
 - **急停是框架级的**：先写停止哨兵，宽限期过了才终止进程。被停的运行仍会留下
   **合法前缀**的 trace（已发事件逐字不变），末尾追加一条 `stop` 事件。
   硬停会记进 `data/webui/hardstops.jsonl`，**不会伪造 trace 事件**。
