@@ -45,8 +45,7 @@ def _hardstop_path() -> Path:
 # Windows 下别弹黑框；POSIX 下不需要
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
-_SAFE_SPEC = re.compile(r"^[A-Za-z0-9_.:-]{1,120}$")
-_SAFE_CORPUS = re.compile(r"^[A-Za-z0-9_,-]{1,120}$")
+# spec / corpus 的字符白名单住在 `actions.py`（argv 的唯一映射点在那里）。
 
 
 # ---------------------------------------------------------------- 配置
@@ -63,7 +62,7 @@ class UiConfig:
     min_sim: float = 0.30
     judge: bool = True
     # 🆕 判读按钮用哪个模型。**与 `gen` 无关**：同一个模型自评不算互证。
-    #    None ⇒ 用 `pipeline.JUDGE_GEN_DEFAULT`（唯一一处定义）。
+    #    None ⇒ 用 `config.JUDGE_GEN_DEFAULT`（唯一定义；pipeline 里只做再导出）。
     judge_gen: str | None = None
     max_steps: int | None = 60
     max_tokens: int | None = 500_000
@@ -142,51 +141,37 @@ class JobRegistry:
 
 # ---------------------------------------------------------------- argv
 
-def _check_spec(v: str) -> str:
-    if not _SAFE_SPEC.match(v or ""):
-        raise ValueError(f"非法的 provider 规格：{v!r}")
-    return v
+def _cfg_dict(cfg) -> dict:
+    """`UiConfig` → `actions.to_argv` 认的纯 dict。
+
+    显式列字段，不把整个对象塞进纯函数 —— 这样 `actions.py` 保持「零外部类型」。
+    """
+    return {
+        "embed": cfg.embed,
+        "gen": cfg.gen,
+        "corpus": cfg.corpus,
+        "judge": cfg.judge,
+        "judge_gen": cfg.judge_gen,
+        "k": cfg.k,
+        "budget": cfg.budget,
+        "min_sim": cfg.min_sim,
+        "max_steps": cfg.max_steps,
+        "max_tokens": cfg.max_tokens,
+        "max_seconds": cfg.max_seconds,
+    }
 
 
 def build_ask_argv(cfg, query: str, trace_id: str, params: dict | None = None) -> list[str]:
-    """**唯一**拼 ask 命令的地方。参数只来自服务端自己的重算。"""
-    p = params or {}
-    embed = _check_spec(str(p.get("embed") or cfg.embed))
-    argv = [sys.executable, "-u", "-m", "ragbox", "ask", query,
-            "--embed", embed, "--json", "--trace-id", trace_id]
-    gen = p.get("gen", cfg.gen)
-    if gen:
-        argv += ["--gen", _check_spec(str(gen))]
-    corpus = p.get("corpus", cfg.corpus)
-    if corpus:
-        if not _SAFE_CORPUS.match(str(corpus)):
-            raise ValueError("非法 corpus")
-        argv += ["--corpus", str(corpus)]
-    argv += ["-k", str(int(p.get("k", cfg.k)))]
-    argv += ["--budget", str(int(p.get("budget_chars", cfg.budget)))]
-    argv += ["--min-sim", str(float(p.get("min_sim", cfg.min_sim)))]
-    if not p.get("strip_scope", True):
-        argv += ["--no-strip-scope"]
-    if not cfg.judge:
-        argv += ["--no-judge"]
-    if cfg.max_steps is not None:
-        argv += ["--max-steps", str(int(cfg.max_steps))]
-    if cfg.max_tokens is not None:
-        argv += ["--max-tokens", str(int(cfg.max_tokens))]
-    if cfg.max_seconds is not None:
-        argv += ["--max-seconds", str(float(cfg.max_seconds))]
-    return argv
+    """保留签名（UI 与测试都从这里进）；拼 argv 的**唯一实现**在 `actions.to_argv`。"""
+    return actions.to_argv(
+        {"kind": "ask", "params": params or {}},
+        cfg=_cfg_dict(cfg), query=query, new_trace_id=trace_id,
+    )
 
 
 def build_judge_argv(cfg, trace_id: str) -> list[str]:
-    """判读子进程。🔴 模型取 **判读模型**，不是 `cfg.gen`（选择模型）——
-    之前写成 `cfg.gen` 是个真 bug：开着选择器时会让 qwen-plus 去判 qwen-plus 挑的块。
-    `--json`：stdout 恰好一个 JSON（worker 协议）；`--write`：落旁路文件。
-    """
-    from .pipeline import JUDGE_GEN_DEFAULT as _JGD
-    model = _check_spec(str(cfg.judge_gen or _JGD))
-    return [sys.executable, "-u", "-m", "ragbox", "judge", trace_id,
-            "--gen", model, "--write", "--json"]
+    """同上。判读模型与选择模型分开，理由见 `actions.to_argv`。"""
+    return actions.to_argv({"kind": "judge"}, cfg=_cfg_dict(cfg), trace_id=trace_id)
 
 
 # ---------------------------------------------------------------- 服务器
@@ -546,20 +531,14 @@ class Handler(BaseHTTPRequestHandler):
         from .trace import new_trace_id
 
         if found["kind"] == "ask":
-            params = {
-                "embed": run.get("embed_spec"),
-                "gen": run.get("gen_spec"),
-                "corpus": ",".join(run.get("corpus") or []) or None,
-                "k": run.get("k"),
-                "budget_chars": run.get("budget_chars"),
-                "min_sim": (-1.0 if run.get("min_sim") is None else run.get("min_sim")),
-                "strip_scope": run.get("strip_scope", True),
-            }
-            params.update(found.get("params") or {})
             job = Job(job_id=uuid.uuid4().hex[:12], trace_id=new_trace_id(),
                       query=rep.get("query") or "")
             try:
-                argv = build_ask_argv(self.server.cfg, job.query, job.trace_id, params)
+                # run 的真值由 `to_argv` 合并（不再在这里抄一份 params 映射）
+                argv = actions.to_argv(
+                    found, run=run, cfg=_cfg_dict(self.server.cfg),
+                    query=job.query, new_trace_id=job.trace_id,
+                )
             except ValueError as e:
                 return self._err(400, str(e))
             reg.add(job)
@@ -569,8 +548,14 @@ class Handler(BaseHTTPRequestHandler):
         if found["kind"] == "judge":
             job = Job(job_id=uuid.uuid4().hex[:12], trace_id=tid,
                       query=rep.get("query") or "", kind="judge")
+            try:
+                argv = actions.to_argv(
+                    found, cfg=_cfg_dict(self.server.cfg), trace_id=tid,
+                )
+            except ValueError as e:
+                return self._err(400, str(e))
             reg.add(job)
-            self._start(job, build_judge_argv(self.server.cfg, tid))
+            self._start(job, argv)
             return self._json(202, {"job_id": job.job_id, "trace_id": tid})
 
         return self._err(400, f"这个动作由前端自己处理：{found['kind']}")

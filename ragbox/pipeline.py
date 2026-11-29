@@ -105,7 +105,9 @@ def parse_selection(text: str, n_context: int) -> tuple[list[int], str, list[int
 # 🔑 实测**换模型真的会换结论**（3 题里，第 3 题两模型**结论相反**）：
 #      「ESP32 无 Pi 版闪存真实占用」— qwen-plus 判 `3 → 14`、deepseek-flash 判 `14 → 3`，
 #      而用户的判断是 `14 → 3` ⇒ **不是装饰，是会产生分歧的**。
-JUDGE_GEN_DEFAULT = "deepseek:deepseek-flash"
+# 定义已移到 `config.py`（让 actions 拼 argv 时不必 import 本模块）；这里只做再导出，
+# 现有 `from .pipeline import JUDGE_GEN_DEFAULT` 的调用方一个都不用改。
+JUDGE_GEN_DEFAULT = config.JUDGE_GEN_DEFAULT
 JUDGE_SYSTEM = (
     "你是一个排序器。**只做一件事**：在给定的几块候选里，按「哪一块最直接回答了这个问题」"
     "从好到差排序。\n"

@@ -580,17 +580,31 @@ def cmd_report(a) -> int:
     if not tid:
         rows = list_traces(limit=1)
         if not rows:
-            print("还没有 trace。先跑一次 `ragbox ask`。")
+            # `--json` 下 stdout 也只能是 JSON（判据 S4）—— 散文只走文本模式。
+            if a.json:
+                print(json.dumps({"error": "还没有 trace"}, ensure_ascii=False))
+            else:
+                print("还没有 trace。先跑一次 `ragbox ask`。")
             return 1
         tid = rows[0]["trace_id"]
     try:
         events = read_trace(tid)
     except FileNotFoundError:
-        print(f"没有这条 trace：{tid}")
+        if a.json:
+            print(json.dumps({"error": f"没有这条 trace：{tid}"}, ensure_ascii=False))
+        else:
+            print(f"没有这条 trace：{tid}")
         return 1
     # 后置判读在旁路文件里 —— 与 UI 走同一个合并口径（trace 优先，旁路补缺）
     rep = build_report(events, judge_sidecar=read_judge(tid))
     if a.json:
+        # 🆕 v1.2 前置：动作集与 UI 同源（同一个 `next_actions`、同一份 report）。
+        #    操作员不该去抄 UI 里的 argv 映射。
+        from .actions import default_action_id, next_actions
+        rep["next_actions"] = next_actions(rep)
+        # 🆕 默认位：一条合格默认都没有时为 null（移除护栏的动作永不作默认）。
+        #    与 `act` 同一函数计算 —— 不让调用方自己复述排序假设。
+        rep["default_id"] = default_action_id(rep["next_actions"])
         print(json.dumps(rep, ensure_ascii=False, indent=2))
     else:
         # 📺 上屏一行（契约 `§8Z58`）—— **只在文本模式**；`--json` 必须保持纯。
@@ -613,6 +627,80 @@ def cmd_report(a) -> int:
             print(_j)
         print("-" * 72)
         print(render_report(rep))
+    return 0
+
+
+def cmd_act(a) -> int:
+    """🆕 v1.2 操作员：白名单执行一条 `next_actions` 动作。
+
+    ⚠️ 「提问」不在这里 —— act 只作用于已存在的 trace。动作集与 argv 都由
+    `next_actions` / `to_argv` 派生，本层不拼任何参数。
+    """
+    from .operator import run_act
+
+    r = run_act(
+        a.trace_id, a.action_id, why=a.why, dry_run=a.dry_run,
+        new_trace_id=a.new_trace_id, max_steps=a.max_steps,
+        max_tokens=a.max_tokens, max_seconds=a.max_seconds, gen=a.gen,
+    )
+    if a.json:
+        # stdout **恰好一个** JSON（S4 的同一契约）；人读日志一律不混进来。
+        print(json.dumps(r, ensure_ascii=False, indent=2))
+        return r["exit_code"]
+
+    if not r["ok"]:
+        print("🔴 " + r.get("error", "失败"))
+        if r.get("available"):
+            print("   可用动作：" + "、".join(r["available"]))
+        if r.get("default_id"):
+            print(f"   规则默认：{r['default_id']}")
+        elif r.get("overridden"):
+            print("   规则默认：无（这条 trace 没有安全默认）")
+        return r["exit_code"]
+    if not r["overridden"]:
+        tag = "规则默认"
+    elif r.get("default_id"):
+        tag = f"偏离默认（默认 {r['default_id']}）· 理由：{r['why']}"
+    else:
+        tag = f"无安全默认 · 理由：{r['why']}"
+    print(f"动作 {r['action_id']}（{r['kind']}）· {tag}")
+    print("argv: " + " ".join(r["argv"]))
+    if r["dry_run"]:
+        print("（dry-run：未执行、未写台账）")
+    else:
+        print(f"→ 子进程 rc={r['child_rc']} · 目标 trace {r['target_trace_id']}")
+    return r["exit_code"]
+
+
+def cmd_diagnose(a) -> int:
+    """🩺 v1.2 诊断：查询词在语料/当前池的覆盖。**零模型 · 只读 · 不写盘。**
+
+    `--simulate <action_id>`：再加一段「换这个动作谁进谁出」——只嵌入、零生成、零写盘。
+    """
+    from .diagnose import diagnose, render, simulate
+
+    try:
+        d = diagnose(a.trace_id, terms=a.term or None, top=a.top, embed=a.embed)
+        if getattr(a, "simulate", None):
+            d["simulation"] = simulate(a.trace_id, a.simulate, diag=d)
+    except KeyError as e:
+        msg = f"这条 trace 的 next_actions 里没有 {e.args[0]!r}"
+        if a.json:
+            print(json.dumps({"error": msg}, ensure_ascii=False))
+        else:
+            print("🔴 " + msg)
+        return 1
+    except Exception as e:                      # noqa: BLE001 —— 读命令的错误一律转 JSON
+        msg = f"{type(e).__name__}: {e}"
+        if a.json:
+            print(json.dumps({"error": msg}, ensure_ascii=False))
+        else:
+            print("🔴 " + msg)
+        return 1
+    if a.json:
+        print(json.dumps(d, ensure_ascii=False, indent=2))
+    else:
+        print(render(d))
     return 0
 
 
@@ -764,6 +852,10 @@ def cmd_golds(a) -> int:
 def cmd_traces(a) -> int:
     from .trace import list_traces
     rows = list_traces(limit=a.limit)
+    if getattr(a, "json", False):
+        # 字段即 `list_traces()` 的行，原样给；不在这里裁剪/改名。
+        print(json.dumps({"traces": rows}, ensure_ascii=False))
+        return 0
     if not rows:
         print("还没有 trace。先跑一次 ask。")
         return 0
@@ -774,6 +866,14 @@ def cmd_traces(a) -> int:
 
 def cmd_show(a) -> int:
     from .trace import read_trace
+    if getattr(a, "json", False):
+        try:
+            events = read_trace(a.trace_id)
+        except FileNotFoundError:
+            print(json.dumps({"error": f"没有这条 trace：{a.trace_id}"}, ensure_ascii=False))
+            return 1
+        print(json.dumps({"trace_id": a.trace_id, "events": events}, ensure_ascii=False))
+        return 0
     for ev in read_trace(a.trace_id):
         print(f"[{ev['t_ms']:>7.1f}ms] {ev['stage']}")
         for k, v in ev.items():
@@ -1630,6 +1730,11 @@ def cmd_providers(a) -> int:
         print(f"{name:<10} embed={p['default_embed'] or '(无)':<22} "
               f"gen={p['default_gen'] or '(无)':<24} {status}")
         print(f"           {p['note']}")
+        # 🆕 生成侧被 .env 改过端点/协议时要显形——否则「命令没变、打到的却是另一个端点」
+        #    只能靠猜。嵌入不受影响，仍走 base_url。
+        proto = p.get("gen_protocol") or "openai"
+        if proto != "openai" or p.get("gen_base_url"):
+            print(f"           ↳ gen 端点：{proto} @ {p.get('gen_base_url') or p['base_url']}")
     return 0
 
 
@@ -1808,6 +1913,39 @@ def main(argv: list[str] | None = None) -> int:
                    help="stdout 只出一行 JSON（worker 协议；人读输出走 stderr）")
     p.set_defaults(func=cmd_judge)
 
+    p = sub.add_parser("act",
+                       help="🆕 v1.2 操作员：白名单执行一条 next_actions 动作"
+                            "（偏离规则默认必须 --why）")
+    p.add_argument("trace_id", help="源 trace（动作集从它派生）")
+    p.add_argument("action_id", help="动作 id（见 `report --json` 的 next_actions）")
+    p.add_argument("--why", default="", help="偏离规则默认时必填：为什么先走这条")
+    p.add_argument("--dry-run", action="store_true",
+                   help="只算不跑：输出 argv，不 spawn、不写台账")
+    p.add_argument("--json", action="store_true", help="stdout 恰好一个 JSON")
+    p.add_argument("--max-steps", type=int, default=None, help="子进程步数预算（默认 60）")
+    p.add_argument("--max-tokens", type=int, default=None,
+                   help="子进程 token 估算预算（默认 500000）")
+    p.add_argument("--max-seconds", type=float, default=None,
+                   help="子进程时长预算（默认 600 秒）")
+    p.add_argument("--gen", default=None,
+                   help="只影响 judge 动作：判读模型（默认与挑选不同的那个）")
+    p.add_argument("--new-trace-id", default=None,
+                   help="只影响 ask 动作：指定新 trace id（测试/复现）")
+    p.set_defaults(func=cmd_act)
+
+    p = sub.add_parser("diagnose",
+                       help="🩺 查询词覆盖诊断：语料里有没有、当前池里有没有"
+                            "（零模型 · 只读 · 只报事实）")
+    p.add_argument("trace_id")
+    p.add_argument("--term", action="append", default=[],
+                   help="只看指定词（可重复；大小写不敏感）")
+    p.add_argument("--top", type=int, default=20, help="最多显示多少个词（默认 20）")
+    p.add_argument("--embed", default=None, help="默认用 trace 里记录的 embedder")
+    p.add_argument("--simulate", default=None, metavar="ACTION_ID",
+                   help="模拟 next_actions 里某个动作的检索后果（只嵌入、零生成、零写盘）")
+    p.add_argument("--json", action="store_true", help="stdout 恰好一个 JSON")
+    p.set_defaults(func=cmd_diagnose)
+
     p = sub.add_parser("golds", help="列出评测集（历史题目在哪看）")
     p.add_argument("--full", action="store_true", help="连 gold chunk_id 与备注一起显示")
     p.add_argument("--id", default=None, help="只看某一题（评测用）")
@@ -1816,11 +1954,15 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("traces", help="列出历次查询")
     p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--json", action="store_true",
+                   help="输出 {\"traces\": [...]}（给机器读；stdout 只有一个 JSON）")
     p.set_defaults(func=cmd_traces)
 
     p = sub.add_parser("show", help="打印一条 trace 的全部事件")
     p.add_argument("trace_id")
     p.add_argument("--head", type=int, default=5)
+    p.add_argument("--json", action="store_true",
+                   help="输出 {\"trace_id\", \"events\"}（事件原样，不裁剪）")
     p.set_defaults(func=cmd_show)
 
     p = sub.add_parser("report", help="🩺 体检单：把一条 trace 翻成漏斗+读数+线索（零模型，只读）")

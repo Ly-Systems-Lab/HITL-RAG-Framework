@@ -16,6 +16,11 @@ INDEX_DIR = DATA / "index"
 #    事后谁看过它、模型排了个什么序，是另一时刻的另一件事。
 JUDGE_DIR = DATA / "judges"
 
+# 🔴 判读默认模型：**唯一一处定义**（为什么与挑选不同模型，见 `pipeline.py` 的长注释）。
+#    放在 config 是为了让 `actions.py`（纯函数层）拼 argv 时不必 import pipeline ——
+#    `tests/test_actions.py` 的 W9t 明确禁止 actions 依赖 providers/pipeline。
+JUDGE_GEN_DEFAULT = "deepseek:deepseek-flash"
+
 
 def _parse_env_file(path: Path) -> dict[str, str]:
     out: dict[str, str] = {}

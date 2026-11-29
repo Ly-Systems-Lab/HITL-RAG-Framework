@@ -10,6 +10,7 @@ spec 语法： "<preset>:<model>"，只在【第一个】冒号处切。
 from __future__ import annotations
 
 from .. import config
+from .anthropic_compat import AnthropicCompatGenerator
 from .base import Embedder, Generator
 from .demo import HashEmbedder
 from .ollama import OllamaEmbedder, OllamaGenerator
@@ -22,6 +23,12 @@ PRESETS: dict[str, dict] = {
         "key_env": "DASHSCOPE_API_KEY",
         "default_embed": "text-embedding-v4",
         "default_gen": "qwen-plus",
+        # 🆕 2026-11-29：生成侧可单独换端点与协议，**嵌入不动**（仍走 base_url）。
+        #    端点换了协议就必须成对改这两项；私有地址只进 .env，不进代码。
+        #    例：QWEN_GEN_BASE_URL=https://<workspace>/apps/anthropic
+        #        QWEN_GEN_PROTOCOL=anthropic
+        "gen_base_url": config.env("QWEN_GEN_BASE_URL") or "",
+        "gen_protocol": (config.env("QWEN_GEN_PROTOCOL") or "openai").lower(),
         "note": "通义千问。key 已在 .env 里修好（实测 v4/v3 均 dim=1024）。",
     },
     "deepseek": {
@@ -89,6 +96,19 @@ def make_embedder(spec: str) -> Embedder:
     return OpenAICompatEmbedder(full, p["base_url"], key, model, p["vendor"])
 
 
+def _max_tokens(raw: str | None) -> int | None:
+    """`QWEN_GEN_MAX_TOKENS` → 正整数。坏值必须立刻炸，不许静默回落。"""
+    if not raw:
+        return None
+    try:
+        v = int(raw)
+    except ValueError:
+        raise ValueError(f"QWEN_GEN_MAX_TOKENS 必须是正整数，实得 {raw!r}") from None
+    if v <= 0:
+        raise ValueError(f"QWEN_GEN_MAX_TOKENS 必须 > 0，实得 {v}")
+    return v
+
+
 def make_generator(spec: str) -> Generator:
     preset, model = _split(spec)
     p = PRESETS[preset]
@@ -102,4 +122,23 @@ def make_generator(spec: str) -> Generator:
         return OllamaGenerator(full, p["base_url"], model)
 
     key = config.require_env(p["key_env"])
-    return OpenAICompatGenerator(full, p["base_url"], key, model)
+    protocol = (p.get("gen_protocol") or "openai").lower()
+    base = p.get("gen_base_url") or p["base_url"]
+
+    if protocol == "anthropic":
+        return AnthropicCompatGenerator(
+            full, base, key, model,
+            max_tokens=_max_tokens(config.env("QWEN_GEN_MAX_TOKENS")),
+        )
+    if protocol != "openai":
+        raise ValueError(
+            f"未知 gen_protocol {protocol!r}（{preset}）；只认 openai / anthropic"
+        )
+    # 常见的成对改错：URL 换成了 Anthropic 端点，协议忘了跟着改 ⇒ 打过去必 404。
+    # 与其让用户对着 "Not support" 猜，不如在这里直接说清。
+    if "/apps/anthropic" in base:
+        raise ValueError(
+            f"{preset} 的生成端点指向 Anthropic（{base}），"
+            f"但 gen_protocol=openai；请在 .env 设 QWEN_GEN_PROTOCOL=anthropic"
+        )
+    return OpenAICompatGenerator(full, base, key, model)
