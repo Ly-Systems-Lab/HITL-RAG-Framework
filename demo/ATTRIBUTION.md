@@ -3,7 +3,6 @@
 `demo/agent-ops/` 下的 6 篇文档来自 **Agent-Ops-Architecture**：
 
 - 源仓库：https://github.com/Ly-Systems-Lab/Agent-Ops-Architecture
-  （镜像：https://gitee.com/LY115LY/Agent-Ops-Architecture）
 - 作者：Ly-Systems-Lab
 - 许可：**Creative Commons Attribution 4.0 International（CC BY 4.0）**
   https://creativecommons.org/licenses/by/4.0/
