@@ -1,6 +1,19 @@
-# HITL RAG Framework
+<p align="center">
+  <img src="assets/banner.jpg" alt="HITL RAG Framework" width="100%">
+</p>
 
-**人机协同式、渐进式检索框架**（工作名 **RAGBox**）。
+<h1 align="center">HITL RAG Framework</h1>
+
+<p align="center"><b>人机协同式、渐进式检索框架</b>（工作名 <b>RAGBox</b>）</p>
+
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
+  <img alt="Version" src="https://img.shields.io/badge/version-1.1.0-0A7EA4?style=flat-square">
+  <img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32?style=flat-square">
+  <img alt="Dependencies" src="https://img.shields.io/badge/dependencies-2-lightgrey?style=flat-square">
+  <img alt="Zero API key" src="https://img.shields.io/badge/demo-zero%20API%20key-brightgreen?style=flat-square">
+  <img alt="Local only" src="https://img.shields.io/badge/network-127.0.0.1%20only-6A1B9A?style=flat-square">
+</p>
 
 > **v1.1**：CLI + 一个只绑定本机的轻量 Web UI —— 看 trace、提问、按急停。
 > 不建账号、不连第三方服务；模型调用只走你自己配的那几家。
@@ -166,8 +179,8 @@ tests/               自包含测试（零 key）
 
 - **代码**：`ragbox/` 及根目录下的 Python 脚本（`corpus.py` 等）采用 **Apache License 2.0**，
   见 [LICENSE](LICENSE)。
-- **文档与 demo**：`demo/` 下的语料与说明文字、以及本 README 等说明性文档采用 **CC BY 4.0**，
-  见 [LICENSE-DOCS.md](LICENSE-DOCS.md)。
+- **文档与 demo**：`demo/` 下的语料与说明文字、`assets/` 下的宣传图、以及本 README 等
+  说明性文档采用 **CC BY 4.0**，见 [LICENSE-DOCS.md](LICENSE-DOCS.md)。
 
 其中 `demo/agent-ops/` 的 6 篇语料来自
 [Agent-Ops-Architecture](https://github.com/Ly-Systems-Lab/Agent-Ops-Architecture)，

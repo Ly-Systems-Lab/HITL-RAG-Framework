@@ -236,7 +236,7 @@ function renderTrace(d) {
   const acts = d.next_actions || [];
   if (acts.length) {
     const secC = el('div', 'section');
-    secC.appendChild(el('h3', null, '下一步（机械派生 · 零模型）'));
+    secC.appendChild(el('h3', null, '下一步'));
     const wrap = el('div', 'actions');
     for (const a of acts) {
       const btn = el('button', 'action');
