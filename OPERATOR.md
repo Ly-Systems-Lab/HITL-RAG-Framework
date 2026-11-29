@@ -46,7 +46,7 @@
      - `simulable=true` ⇒ **至少一个前→后数字**，且必须取自 `simulation` 段：
        池用 `baseline.n_kept → simulated.n_kept`；词用
        `terms[].n_pool_before → n_pool_after`；文档用 `docs[].before → after`
-       （可再点名 `entered` / `left`）。不要自己另算。例：`池 13→15`、`codex 4→0`。
+       （可再点名 `entered` / `left`）。不要自己另算。例：`池 10→12`、`某文档 4→0`。
      - `simulable=false` ⇒ 照抄 `simulation.reason` 的原文
        （如「要生成模型或完整重跑，检索层模拟不了」）。
   3. 再 `act`。
@@ -132,7 +132,7 @@ python -m ragbox act t-YYYYMMDD-HHMMSS-XXXX add_selector --json
 # 偏离路：先模拟，再把「谁进谁出」写进 --why
 python -m ragbox diagnose t-YYYYMMDD-HHMMSS-XXXX --simulate disable_scope_strip --json
 python -m ragbox act t-YYYYMMDD-HHMMSS-XXXX disable_scope_strip `
-  --why "模拟显示池 13→15，但答案块会被换掉；我要的是换池" --json
+  --why "模拟显示池 10→12，但答案块会被换掉；我要的是换池" --json
 ```
 
 ## 六、契约的边界（请一起读）

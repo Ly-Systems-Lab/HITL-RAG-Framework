@@ -221,7 +221,7 @@ def main() -> int:
        str(r8))
     call8 = fake(0)
     r8b = operator.run_act(t_only, "disable_scope_strip",
-                           why="模拟显示 13→15，我要换池", dry_run=True,
+                           why="模拟显示 10→12，我要换池", dry_run=True,
                            runner=call8, ledger=LEDGER)
     ck("A8c 带理由 ⇒ dry-run rc=0、记 overridden、零 spawn",
        r8b["ok"] and r8b["exit_code"] == 0 and r8b["overridden"] is True

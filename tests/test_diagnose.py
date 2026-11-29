@@ -47,14 +47,14 @@ for d in (config.TRACE_DIR, config.INDEX_DIR, config.JUDGE_DIR):
 # ---- 3 块小索引 ----------------------------------------------------------
 C1 = "demo/a.md::A::1"   # Planner
 C2 = "demo/a.md::A::2"   # demo-project
-C3 = "demo/b.md::B::1"   # ESP32
+C3 = "demo/b.md::B::1"   # 示例设备
 chunks = [
     Chunk(chunk_id=C1, doc="demo/a.md", heading_path="A", start_line=1,
           end_line=1, text="Planner (Executor) 是外部复核角色", embed_text="Planner (Executor)"),
     Chunk(chunk_id=C2, doc="demo/a.md", heading_path="A", start_line=2,
           end_line=2, text="demo-project 是一个中控项目", embed_text="demo-project"),
     Chunk(chunk_id=C3, doc="demo/b.md", heading_path="B", start_line=1,
-          end_line=1, text="ESP32 熔断器三态", embed_text="ESP32"),
+          end_line=1, text="示例设备 三态", embed_text="示例设备"),
 ]
 import numpy as np  # noqa: E402
 VectorIndex.assemble(chunks, np.zeros((3, 2), dtype=np.float32),
