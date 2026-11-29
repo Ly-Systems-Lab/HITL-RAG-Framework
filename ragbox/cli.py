@@ -478,7 +478,7 @@ def _cmd_ask_impl(a, json_out=None) -> int:
         print("（未提供筛选模型，只做检索）")
         print("   ↳ 想拿答案：加 `--gen qwen:qwen-plus`（要花钱）"
               " 或 `--gen ollama:qwen2.5:7b-instruct`（本机跑，免费）。"
-              "详见项目根的 README / COMMANDS.md")
+              "详见项目根的 README")
     # 🆕 判读段（后置一次调用）—— 与 `report` 共用 `render_judge`（同一路径，不会分叉）
     if rep is not None:
         from .report import render_judge

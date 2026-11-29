@@ -1,7 +1,7 @@
 # 文档许可
 
-本仓库中**非代码**的文字与图像内容（`README.md`、`demo/README.md`、`demo/ATTRIBUTION.md`、
-`assets/` 下的宣传图，以及其它说明性文档）采用：
+本仓库中**非代码**的文字与图像内容（`README.md`、`OPERATOR.md`、`demo/README.md`、
+`demo/ATTRIBUTION.md`、`assets/` 下的宣传图，以及其它说明性文档）采用：
 
 **Creative Commons Attribution 4.0 International（CC BY 4.0）**
 

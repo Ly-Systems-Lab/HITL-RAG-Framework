@@ -8,14 +8,15 @@
 
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white">
-  <a href="https://github.com/Ly-Systems-Lab/HITL-RAG-Framework/releases/tag/v1.1.0"><img alt="Version 1.1.0" title="v1.1.0" src="https://img.shields.io/badge/version-1.1.0-0A7EA4?style=flat-square"></a>
+  <a href="https://github.com/Ly-Systems-Lab/HITL-RAG-Framework/releases/tag/v1.2.0"><img alt="Version 1.2.0" title="v1.2.0" src="https://img.shields.io/badge/version-1.2.0-0A7EA4?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: Apache-2.0" title="代码许可：Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-2E7D32?style=flat-square"></a>
   <a href="requirements.txt"><img alt="Dependencies: 2" title="依赖：numpy + requests" src="https://img.shields.io/badge/dependencies-2-lightgrey?style=flat-square"></a>
   <a href="#60-秒跑通零-api-key"><img alt="Demo: zero API key" title="60 秒跑通（零 API key）" src="https://img.shields.io/badge/demo-zero%20API%20key-brightgreen?style=flat-square"></a>
   <a href="#本地-web-ui-v11"><img alt="Network: 127.0.0.1 only" title="本地 Web UI：只绑回环" src="https://img.shields.io/badge/network-127.0.0.1%20only-6A1B9A?style=flat-square"></a>
 </p>
 
-> **v1.1**：CLI + 一个只绑定本机的轻量 Web UI —— 看 trace、提问、按急停。
+> **v1.2**：在 v1.1 的 CLI + 本地 Web UI 之上，加了一层**操作员参考契约**：
+> 外部 agent 只按 `next_actions` 按钮，偏离默认必须先模拟、再写理由。
 > 不建账号、不连第三方服务；模型调用只走你自己配的那几家。
 
 ## 为什么做这个
@@ -110,7 +111,8 @@ python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge
 - 左侧是历史 trace，右侧是这一次的**漏斗**。候选池默认折叠，点任一块看**全文** ——
   正文按 `chunk_id` 从**当前索引**读取（不是 trace 冻结的原文，页面上有标注）。
 - 「下一步」按钮由 trace **机械派生**：加预算 / 加 k / 加选择器 / 跑判读 / 重跑。
-  其中「加选择器」「跑判读」会**实际调用模型**（重跑会多一次选择或判读）。
+  重跑类动作会按原 trace 的 `gen_spec` 决定是否调模型；「加选择器」「跑判读」
+  一定会多一次模型调用。拿不准时先看动作的 `why`。
 - **急停是框架级的**：先写停止哨兵，宽限期过了才终止进程。被停的运行仍会留下
   **合法前缀**的 trace（已发事件逐字不变），末尾追加一条 `stop` 事件。
   硬停会记进 `data/webui/hardstops.jsonl`，**不会伪造 trace 事件**。
@@ -118,8 +120,34 @@ python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge
 - 判读（后置一次模型调用）的结果写在 `data/judges/<trace_id>.json`，
   **trace 本身不改** —— 那次运行的记录，与事后谁看过它是两件事。
 
-> ⚠️ UI 自己不外传任何东西，但**问题与你选中的块会发给你配置的云模型**
-> （嵌入 / 挑选 / 判读）。想完全不外发，把两者都换成 `ollama`。
+> ⚠️ UI 自己不外传任何东西，但**问题与你选中的块会发给你配置的模型**
+> （嵌入 / 挑选 / 判读）。想完全不外发：嵌入、生成、判读都换成 Ollama，
+> 或者加 `--no-gen --no-judge`（只检索）。
+
+---
+
+## 操作员契约（v1.2）
+
+v1.2 把「下一步按哪个按钮」抽成一份给外部 agent 的参考契约：
+[OPERATOR.md](OPERATOR.md)。操作员只决定动作，不决定问题、备注或 gold。
+
+```bash
+# 看一条 trace 的下一步（纯机械派生，零模型）
+python -m ragbox report <tid> --json
+
+# 按默认动作执行（默认动作免 --why；偏离默认要写 --why）
+python -m ragbox act <tid> <action_id> --json
+
+# 偏离前先看「换这个动作谁进谁出」（1 次嵌入、0 生成、0 写盘）
+python -m ragbox diagnose <tid> --simulate <action_id> --json
+```
+
+- `act` 自己零模型；只白名单执行 `next_actions` 里的动作，argv 由框架派生；
+- 每次真跑落 `data/operator/decisions.jsonl`（append-only）；
+- 退出码 0/1/2/3；偏离默认不写 `--why` 会被拒绝（rc=2）；
+- 契约要求偏离前先 `--simulate`，把「谁进谁出」的数字写进 `--why`；
+  算不算审计由人/审计者判定，程序只保证有没有写；
+- 完整边界与已知限制见 [OPERATOR.md](OPERATOR.md) 第六节。
 
 ---
 
@@ -146,7 +174,7 @@ python -m ragbox ask "你的问题" --embed qwen:text-embedding-v4 --gen qwen:qw
 
 ---
 
-## 边界（v1.1 明确没做的）
+## 边界（v1.2 仍然不做）
 
 - **没有远程访问 / 认证 / 多用户**：Web UI 只绑本机回环地址；
 - **不做 SSE / WebSocket**：轮询够用；
@@ -155,6 +183,7 @@ python -m ragbox ask "你的问题" --embed qwen:text-embedding-v4 --gen qwen:qw
 - **没有评测集**：仓库不附带 gold；评测方法见项目内的判据文档（不随包发布）；
 - **不做「自动补语料」**：L2b 之后只**建议**，由人决定；
 - **不替人提问、不替人定 gold**：提问 / 备注 / 答案标准始终由人掌握；
+  操作员（`act`）只能按 `next_actions` 执行动作，偏离默认必须写 `--why`；
 - **不随包发布设计与评测档案**：代码注释里出现的 `eval/...` 路径属于内部判据档案，
   本仓库不包含它们。
 
@@ -163,7 +192,8 @@ python -m ragbox ask "你的问题" --embed qwen:text-embedding-v4 --gen qwen:qw
 ## 目录
 
 ```text
-ragbox/              框架（检索、词汇桥、trace、报告）
+OPERATOR.md          操作员参考契约（v1.2）
+ragbox/              框架（检索、词汇桥、trace、报告、操作员执行器）
   providers/         嵌入/生成器；demo.py 是离线哈希嵌入
   static/            本地 Web UI（原生 JS，无构建、无 CDN）
 corpus.py            语料映射表加载（路径/记忆根/排除项）
@@ -180,8 +210,8 @@ tests/               自包含测试（零 key）
 
 - **代码**：`ragbox/` 及根目录下的 Python 脚本（`corpus.py` 等）采用 **Apache License 2.0**，
   见 [LICENSE](LICENSE)。
-- **文档与 demo**：`demo/` 下的语料与说明文字、`assets/` 下的宣传图、以及本 README 等
-  说明性文档采用 **CC BY 4.0**，见 [LICENSE-DOCS.md](LICENSE-DOCS.md)。
+- **文档与 demo**：`demo/` 下的语料与说明文字、`assets/` 下的宣传图、`OPERATOR.md`、
+  以及本 README 等说明性文档采用 **CC BY 4.0**，见 [LICENSE-DOCS.md](LICENSE-DOCS.md)。
 
 其中 `demo/agent-ops/` 的 6 篇语料来自
 [Agent-Ops-Architecture](https://github.com/Ly-Systems-Lab/Agent-Ops-Architecture)，
