@@ -97,6 +97,23 @@ python -m ragbox ui --embed demo:hash --min-sim -1 --no-gen --no-judge --open
 
 ---
 
+## 界面
+
+下面两张是用**我们自己的语料库**跑的实况，不是预置 demo 语料——换语料只需要改一份映射表：
+
+<table>
+  <tr>
+    <td width="50%"><a href="assets/ui-01.png"><img src="assets/ui-01.png" alt="检索与漏斗"></a></td>
+    <td width="50%"><a href="assets/ui-02.png"><img src="assets/ui-02.png" alt="选择与判读"></a></td>
+  </tr>
+  <tr>
+    <td><sub>一次真实检索：左边是历史 trace，右边是漏斗——从全库到进池再到挑中，每一步丢没丢东西都写出来。</sub></td>
+    <td><sub>选择与判读：模型只负责挑块和排序，展示的正文仍是语料原文逐字；底部说明为什么没有更多按钮。</sub></td>
+  </tr>
+</table>
+
+---
+
 ## 本地 Web UI（v1.1）
 
 ```bash
