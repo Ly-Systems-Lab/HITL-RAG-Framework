@@ -309,9 +309,21 @@ def _emit_ask_json(out, r, status: str) -> None:
 
 def _cmd_ask_impl(a, json_out=None) -> int:
     from .providers import make_embedder, make_generator
+    from .tier import resolve_tier
 
+    # 🆕 2026-12-21：默认层级由 .env 决定（有可用模型就跑对应层，缺 key 自动降级）。
+    #    显式 --gen / --no-gen / --judge / --no-judge / --judge-gen 始终优先。
+    no_gen = bool(getattr(a, "no_gen", False))
+    tier = resolve_tier(
+        embed=getattr(a, "embed", None),
+        select=getattr(a, "gen", None),
+        no_select=no_gen,
+        judge=getattr(a, "judge", None),
+        judge_gen=getattr(a, "judge_gen", None),
+    )
+    a.embed = tier.embed
     # `--gen ""` 在 PowerShell 里会被吞成「没给值」⇒ 用显式开关
-    if getattr(a, "no_gen", False):
+    if no_gen:
         a.gen = None
     from .pipeline import RagBox
     from .rewrite import make_rewriter
@@ -335,8 +347,10 @@ def _cmd_ask_impl(a, json_out=None) -> int:
             json_out.flush()
             return 2
         return _ask_from_trace(a, box)
+    for s in tier.skipped:
+        print(f"⚠️ 模型层降级：{s['layer']} 跳过（{s['reason']}）")
     emb = make_embedder(a.embed)
-    gen = make_generator(a.gen) if a.gen else None
+    gen = make_generator(tier.select) if tier.select else None
     rw = make_rewriter(a.rewrite)
     if box.corpus:
         from . import corpora as cp
@@ -366,8 +380,8 @@ def _cmd_ask_impl(a, json_out=None) -> int:
 
     r = box.ask(a.query, emb, gen, k=a.k, budget_chars=a.budget, rewriter=rw,
                 use_bm25=not a.no_bm25, min_sim=(None if a.min_sim < 0 else a.min_sim),
-                judge=bool(getattr(a, "judge", False)),
-                judge_gen=getattr(a, "judge_gen", None),
+                judge=bool(tier.judge),
+                judge_gen=tier.judge,
                 gold_chunk_ids=([x for x in a.gold.split(",") if x] if a.gold else None),
                 trace_id=getattr(a, "trace_id", None),
                 max_steps=getattr(a, "max_steps", None),
@@ -510,12 +524,28 @@ def _cmd_ask_impl(a, json_out=None) -> int:
 
 def cmd_ui(a) -> int:
     """轻量 Web UI：看 trace、提问、按急停。**只绑本机**。"""
+    from .tier import resolve_tier
     from .webui import UiConfig, run_server
+
+    # 默认层级由 .env 决定；显式 --gen/--no-gen/--judge/--no-judge 优先。
+    # `--no-judge` 只关「ask 顺带判读」，判读按钮仍可用配置的判读模型。
+    judge_arg = getattr(a, "judge", None)
+    tier = resolve_tier(
+        embed=getattr(a, "embed", None),
+        select=getattr(a, "gen", None),
+        no_select=bool(getattr(a, "no_gen", False)),
+        judge=(True if judge_arg is False else judge_arg),
+        judge_gen=getattr(a, "judge_gen", None),
+    )
+    for s in tier.skipped:
+        print(f"⚠️ 模型层降级：{s['layer']} 跳过（{s['reason']}）")
+    judge_enabled = bool(tier.select and tier.judge) and judge_arg is not False
     cfg = UiConfig(
-        host=a.host, port=a.port, embed=a.embed,
-        gen=(None if getattr(a, "no_gen", False) else a.gen),
+        host=a.host, port=a.port, embed=tier.embed,
+        gen=tier.select,
         corpus=a.corpus, k=a.k, budget=a.budget, min_sim=a.min_sim,
-        judge=bool(a.judge), judge_gen=a.judge_gen,
+        judge=judge_enabled,
+        judge_gen=(tier.judge or getattr(a, "judge_gen", None)),
         max_steps=a.max_steps, max_tokens=a.max_tokens,
         max_seconds=a.max_seconds, grace_seconds=a.grace_seconds,
         open_browser=a.open,
@@ -920,6 +950,142 @@ def cmd_find(a) -> int:
         c = idx.chunks[i]
         snippet = " ".join(c.text.split())[:110]
         print(f"  #{r} {s:.4f}  {c.chunk_id}\n    └ {_short_heading(c.heading_path)}  |  {snippet}")
+    return 0
+
+
+def _emit_json_error(a, msg: str, rc: int, **extra) -> int:
+    if getattr(a, "json", False):
+        print(json.dumps({"schema_version": 1, "status": "error", "error": msg,
+                          "exit_code": rc, **extra}, ensure_ascii=False))
+    else:
+        print(f"🔴 {msg}")
+    return rc
+
+
+def cmd_locate(a) -> int:
+    """面向 Agent 的紧凑检索：默认按 .env 自动选层，只输出指针 + 有上限的摘录。
+
+    层级（`tier.resolve_tier`，零模型静态判定）：
+      full = 嵌入 → 挑选（select/tag）→ 重排（judge）；缺重排层 ⇒ select；缺挑选层 ⇒ retrieval。
+    输出始终只有指针与摘录，全文留在 trace / 索引里（Agent 按需 `chunk`）。
+    """
+    from .locate import build_locate_payload, render_locate_text
+    from .pipeline import RagBox
+    from .providers import make_embedder, make_generator
+    from .rewrite import make_rewriter
+    from .tier import resolve_tier
+
+    if not a.query:
+        return _emit_json_error(a, "缺少 query", 2)
+    if a.top < 0 or a.excerpt_chars < 0 or a.out_chars < 0:
+        return _emit_json_error(a, "top / excerpt-chars / out-chars 不能为负", 2)
+
+    tier = resolve_tier(
+        embed=getattr(a, "embed", None),
+        select=getattr(a, "gen", None),
+        no_select=bool(getattr(a, "no_gen", False)),
+        judge=getattr(a, "judge", None),
+        judge_gen=getattr(a, "judge_gen", None),
+    )
+    try:
+        box = RagBox(tier.embed, name=a.name, corpus=a.corpus)
+    except (FileNotFoundError, ValueError, SystemExit) as e:
+        return _emit_json_error(a, f"加载语料失败：{e}", 1)
+
+    try:
+        emb = make_embedder(tier.embed)
+        gen = make_generator(tier.select) if tier.select else None
+        rw = make_rewriter(a.rewrite)
+        r = box.ask(
+            a.query, emb, gen,
+            k=a.k, budget_chars=a.budget, rewriter=rw,
+            use_bm25=not a.no_bm25,
+            min_sim=(None if a.min_sim < 0 else a.min_sim),
+            judge=bool(tier.judge),
+            judge_gen=tier.judge,
+            strip_scope=bool(a.strip_scope),
+            trace_id=getattr(a, "trace_id", None),
+            max_steps=getattr(a, "max_steps", None),
+            max_tokens=getattr(a, "max_tokens", None),
+            max_seconds=getattr(a, "max_seconds", None),
+        )
+    except Exception as e:                  # noqa: BLE001
+        return _emit_json_error(a, f"检索失败：{type(e).__name__}: {e}", 1)
+
+    if getattr(r, "status", "completed") == "stopped":
+        st = r.stop or {}
+        if a.json:
+            print(json.dumps({
+                "schema_version": 1, "status": "stopped", "trace_id": r.trace_id,
+                "tier": tier.as_dict(), "stop": st,
+                "error": f"已停止（{st.get('reason')}）",
+            }, ensure_ascii=False))
+        else:
+            print(f"⛔ 已停止（{st.get('reason')}）· trace {r.trace_id}")
+        return 3
+
+    payload = build_locate_payload(
+        r, top=a.top, excerpt_chars=a.excerpt_chars, out_chars=a.out_chars,
+        tier_info=tier.as_dict(),
+    )
+    if a.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(render_locate_text(payload))
+    return 0
+
+
+def cmd_chunk(a) -> int:
+    """按 `chunk_id` 取回单块正文（给 Agent 的按需下钻）。
+
+    trace 本身不存正文（和 UI 同一口径）⇒ 从**当前索引**读；
+    当前索引指纹与 trace 记录不一致时明确警告，不假装还是当时那一块。
+    """
+    import json as _json
+
+    from .locate import build_chunk_payload, render_chunk_text
+    from .pipeline import RagBox, index_dir_for
+    from .store import VectorIndex
+    from .trace import read_trace
+
+    if a.max_chars <= 0:
+        return _emit_json_error(a, "max-chars 必须 > 0", 2)
+
+    try:
+        events = read_trace(a.trace_id)
+    except FileNotFoundError:
+        return _emit_json_error(a, f"没有这条 trace：{a.trace_id}", 1)
+    run = events[0] if events and events[0].get("stage") == "run" else {}
+
+    embed_spec = run.get("embed_spec") or getattr(a, "embed", None) or "qwen:text-embedding-v4"
+    corpus = run.get("corpus")
+    index_fp_trace = run.get("index_fp")
+    try:
+        if corpus:
+            box = RagBox(embed_spec, corpus=tuple(corpus) if isinstance(corpus, list) else corpus)
+            vi = box.vector
+            chunk = box.chunk_of(a.chunk_id)
+        else:
+            # 旧路径（没有 corpus 字段的单索引 trace）
+            vi = VectorIndex.load(index_dir_for(embed_spec))
+            chunk = next((c for c in vi.chunks if c.chunk_id == a.chunk_id), None)
+    except (FileNotFoundError, ValueError, SystemExit) as e:
+        return _emit_json_error(a, f"加载索引失败：{e}", 1)
+
+    if chunk is None:
+        return _emit_json_error(
+            a, f"当前索引里找不到 chunk：{a.chunk_id}", 1,
+            hint="索引可能已重建或 chunk_id 失效；请重新 `ragbox locate`。",
+        )
+
+    payload = build_chunk_payload(
+        a.trace_id, chunk, max_chars=a.max_chars,
+        index_fp_trace=index_fp_trace, index_fp_current=vi.fingerprint(),
+    )
+    if getattr(a, "json", False):
+        print(_json.dumps(payload, ensure_ascii=False))
+    else:
+        print(render_chunk_text(payload))
     return 0
 
 
@@ -1805,11 +1971,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("ask", help="问一句，全链路落 trace")
     # 🆕 `--from-trace` 时问题在 trace 里，query 可省
     p.add_argument("query", nargs="?", default=None)
-    p.add_argument("--embed", default="qwen:text-embedding-v4")
-    p.add_argument("--gen", default=None, help="如 qwen:qwen-plus / deepseek:deepseek-chat / ollama:qwen2.5:7b-instruct")
+    p.add_argument("--embed", default=None,
+                   help="嵌入模型；默认读 .env 的 RAGBOX_MODEL_EMBED（未配则 qwen:text-embedding-v4）")
+    p.add_argument("--gen", default=None,
+                   help="挑选模型（select/tag）；不给则按 .env 自动选层（可用就跑，缺 key 降级）")
     # ⚠️ PowerShell 会把 `--gen ""` 的空字符串吞掉（报 "expected one argument"）⇒ 给显式开关
     p.add_argument("--no-gen", action="store_true",
-                   help="只检索、不调用生成模型（等价于不给 --gen）")
+                   help="强制只做普通检索（不调用挑选/重排模型）")
     p.add_argument("--name", default=None)
     p.add_argument("--corpus", default=None,
                    help="收窄检索的组件（逗号分隔）：projects / memory-core / memory-live；"
@@ -1823,7 +1991,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--gold", default=None, help="gold chunk_id，多个用逗号分隔（评测时给，算完整名次）")
     from .rewrite import DEFAULT as _RW_DEFAULT
     p.add_argument("--rewrite", default=_RW_DEFAULT,
-                   help="改写器：none / intent（默认）/ rule / strip")
+                   help="改写器：none（默认）/ intent / rule / strip")
     p.add_argument("--no-bm25", action="store_true")
     # 🆕 v1.1：让 UI 的 next_actions 能表达「关掉范围词剥离重跑」。
     #    默认仍是开 ⇒ 默认路径与 v0.1 一致（`run` 里本来就记 `strip_scope`）。
@@ -1836,18 +2004,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="配合 --from-trace：块句柄，逗号分隔，如 4,7,14")
     p.add_argument("--no-report", action="store_true",
                    help="不追加体检单（默认在答案后面自动追加，见 `ragbox report`）")
-    # 🆕 2026-10-11 用户定：**默认开**（`--no-judge` 关）。
-    # 🔑 为什么 CLI 默认开、而 `ask()` 的默认仍是关 —— 这两处**故意不一致**（不是漂移）：
-    #    判读**不改 `picked`/`answer`**，所以它对 eval 的数字**零影响**，
-    #    但它会给**每一道题**多打一次生成调用（46 题 = 46 次）⇒ 让 eval 脚本吃默认值
-    #    等于**白烧一遍钱**。⇒ 库层默认关、入口层默认开。
-    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=True,
+    # 🆕 2026-12-21：默认 = 按 .env 自动（有挑选层且重排模型可用就开；缺 key 自动跳过）。
+    #    `--judge` / `--no-judge` 可显式覆盖。库层 `ask()` 默认仍是关（eval 不白烧钱）。
+    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=None,
                    help="🆕 后置再调一次模型，在**已挑中的块**里排一次**相关性顺序**"
                         "（**模型意见，未经校验**；**不改挑选** · 要花钱）。"
-                        "**默认开**，用 `--no-judge` 关")
+                        "默认按 .env 自动（有可用重排模型才跑）；`--no-judge` 强制关")
     p.add_argument("--judge-gen", default=None,
-                   help="🆕 判读用哪个模型（默认 deepseek:deepseek-flash —— "
-                        "**故意与 --gen 不同**，免得「判读与挑选一致」变成自己跟自己的自洽）")
+                   help="🆕 判读用哪个模型；默认读 .env 的 RAGBOX_MODEL_JUDGE"
+                        "（未配则 deepseek:deepseek-flash —— 默认故意与 --gen 不同）")
     # 🆕 v1.1 框架级刹车。默认全不限 ⇒ 与 v0.1 行为一致（trace 也不多任何字段）。
     p.add_argument("--max-steps", type=int, default=None,
                    help="总动作预算（每个检查点 +1，含每次 HTTP 尝试）")
@@ -1876,20 +2041,24 @@ def main(argv: list[str] | None = None) -> int:
                    help="只允许回环地址（127.0.0.1 / localhost / ::1）")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--open", action="store_true", help="启动后打开浏览器")
-    p.add_argument("--embed", default="qwen:text-embedding-v4")
-    p.add_argument("--gen", default="qwen:qwen-plus")
+    p.add_argument("--embed", default=None,
+                   help="默认读 .env 的 RAGBOX_MODEL_EMBED（未配则 qwen:text-embedding-v4）")
+    p.add_argument("--gen", default=None,
+                   help="挑选模型；默认按 .env 自动选层（可用就跑，缺 key 降级）")
     # ⚠️ PowerShell 会吞掉 `--gen ""` ⇒ 用这个开关切到「只检索」
     p.add_argument("--no-gen", action="store_true",
-                   help="只检索、不调用选择/标签模型（等价于不给 --gen）")
+                   help="强制只做普通检索（不调用挑选/重排模型）")
     p.add_argument("--corpus", default=None)
     p.add_argument("-k", type=int, default=8)
     p.add_argument("--budget", type=int, default=8000)
     p.add_argument("--min-sim", type=float, default=0.30)
-    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=True,
-                   help="ask 时顺带判读；关掉不影响 UI 的「对已挑中的块跑判读」按钮")
+    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=None,
+                   help="ask 时顺带判读；默认按 .env 自动（有可用重排模型才跑）；"
+                        "关掉不影响 UI 的「对已挑中的块跑判读」按钮")
     # 🆕 判读按钮用哪个模型 —— 必须与**选择**模型分开：同一个模型自评不算互证
     p.add_argument("--judge-gen", default=None,
-                   help="UI 的判读按钮用哪个模型（默认 JUDGE_GEN_DEFAULT，与 --gen 无关）")
+                   help="UI 的判读按钮/ask 判读用哪个模型；默认读 .env 的 RAGBOX_MODEL_JUDGE"
+                        "（未配则 deepseek:deepseek-flash），与 --gen 无关")
     # UI 默认**有限预算**：熔断要自动，不能只靠人按（CLI 默认仍不限）
     p.add_argument("--max-steps", type=int, default=60)
     p.add_argument("--max-tokens", type=int, default=500000)
@@ -1977,6 +2146,48 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-k", type=int, default=8)
     p.add_argument("--grep", default=None, help="改用字面子串搜索（找记得原文的那句）")
     p.set_defaults(func=cmd_find)
+
+    p = sub.add_parser(
+        "locate",
+        help="🎯 面向 Agent 的紧凑检索：按 .env 自动选层（嵌入→挑选→重排，缺模型降级），只回指针 + 上限摘录",
+    )
+    p.add_argument("query")
+    p.add_argument("--embed", default=None,
+                   help="默认读 .env 的 RAGBOX_MODEL_EMBED（未配则 qwen:text-embedding-v4）")
+    p.add_argument("--gen", default=None,
+                   help="显式挑选模型（通常由 .env 决定；不给则按 .env 自动选层）")
+    p.add_argument("--no-gen", action="store_true",
+                   help="强制只做普通检索（不调用挑选/重排模型）")
+    p.add_argument("--judge", action=argparse.BooleanOptionalAction, default=None,
+                   help="重排层；默认按 .env 自动（有可选且可用才跑）；`--no-judge` 强制关")
+    p.add_argument("--judge-gen", default=None,
+                   help="显式重排模型（默认读 .env 的 RAGBOX_MODEL_JUDGE）")
+    p.add_argument("--name", default=None)
+    p.add_argument("--corpus", default=None,
+                   help="收窄检索的组件（逗号分隔）；默认 projects,memory-core")
+    p.add_argument("-k", type=int, default=8)
+    p.add_argument("--budget", type=int, default=8000,
+                   help="进上下文的字符预算（不是 locate 的输出上限）")
+    p.add_argument("--min-sim", type=float, default=0.30,
+                   help="低于此相似度弃答；-1 关闭（阈值按 embedder 标定）")
+    p.add_argument("--no-bm25", action="store_true")
+    from .rewrite import DEFAULT as _RW_LOCATE
+    p.add_argument("--rewrite", default=_RW_LOCATE)
+    p.add_argument("--strip-scope", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument("--top", type=int, default=3, help="返回前 N 块（默认 3）")
+    p.add_argument("--excerpt-chars", type=int, default=240, help="单块摘录上限（默认 240）")
+    p.add_argument("--out-chars", type=int, default=1200,
+                   help="摘录合计上限，不含 JSON 元数据（默认 1200）")
+    p.add_argument("--trace-id", default=None)
+    p.add_argument("--json", action="store_true", help="stdout 恰好一个 JSON")
+    p.set_defaults(func=cmd_locate)
+
+    p = sub.add_parser("chunk", help="📄 按 chunk_id 取回单块正文（零模型、只读）")
+    p.add_argument("trace_id")
+    p.add_argument("chunk_id")
+    p.add_argument("--max-chars", type=int, default=2000, help="单块正文字符上限（默认 2000）")
+    p.add_argument("--json", action="store_true", help="stdout 恰好一个 JSON")
+    p.set_defaults(func=cmd_chunk)
 
     p = sub.add_parser("label", help="交互式标注器：把你的真实问题变成一条 gold")
     p.add_argument("--embed", default="qwen:text-embedding-v4")

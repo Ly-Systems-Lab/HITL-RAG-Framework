@@ -46,6 +46,34 @@ RAGBox 把这层印象变成可执行的定位：给一句话，它把原文块�
 
 一句话：**它不是替你记住，而是让你在需要时快速回到原文。**
 
+## 给 Agent 用（可选）：外置记忆协议
+
+RAGBox 可以完全独立使用；反过来，任何能执行 CLI 的 Agent 也可以把它当**只读外置记忆**：
+
+```bash
+# 返回指针 + 有上限的摘录 + trace_id，不生成答案（demo 零 key 演示）
+python -m ragbox locate "Agent 之间为什么不能直接通信" --embed demo:hash --min-sim -1 --json
+# 需要原文时按 chunk_id 再取一块
+python -m ragbox chunk <trace_id> <chunk_id> --json
+```
+
+- 默认预算：`top 3 / 单块摘录 240 字 / 摘录合计 1200 字`；`chunk` 单块最多 2000 字；
+  摘录永远是语料原文前缀，全文留在 trace / 索引里，Agent 不再被整篇文档塞满上下文。
+- 默认按 `.env` 自动选层：嵌入 → 挑选（`--gen`）→ 重排（`--judge`）；缺哪个模型的 key 就自动跳过哪层
+  （缺重排 ⇒ 保留挑选；缺挑选 ⇒ 普通检索）。模型可用 `RAGBOX_MODEL_EMBED / _SELECT / _JUDGE` 覆盖；
+  `locate` 输出的 `tier / models / skipped` 写明本次实际层级与降级原因。
+- **Claude Code**：把 `skill/SKILL.md`（及同目录文档）复制到 `~/.claude/skills/ragbox/`，
+  再把其中的 `C:/path/to/RAGBox/bin/ragbox.py` 改成你的实际路径（只改这一处）。
+- **其他 Agent（可选入口，均不绑定 RAGBox 核心）**：
+  - [AO / Agent-Ops-Nexus](https://github.com/Ly-Systems-Lab/Agent-Ops-Nexus)（企微 / 飞书 / Slack 控制面）：
+    Claude Code 会话经同一 Skill 调用，AO 侧无需改源码，见 `skill/AO_INTEGRATION.md`；
+  - [比特 Agent / bit-agent](https://github.com/Ly-Systems-Lab/bit-agent)（本地优先 AI 伙伴）：
+    配置 `CC_RAGBOX_BIN` 后以只读工具 `ragbox_locate` / `ragbox_chunk` 调同一 CLI，
+    见 `skill/BIT_AGENT_INTEGRATION.md`；
+  - 任意其他 Agent：直接调 `locate` / `chunk --json` 即可，见 `skill/README.md`。
+- **RAGBox 核心、索引与 trace 不依赖任何 Agent 或平台**：入口可替换、可删除；
+  模型与层级只由 RAGBox 自己的 `.env` 决定。
+
 ---
 
 ## 60 秒跑通（零 API key）
@@ -58,7 +86,7 @@ pip install -r requirements.txt
 # 1) 建索引（demo 语料，确定性哈希嵌入，不联网）
 python -m ragbox index --embed demo:hash --corpus projects
 
-# 2) 提问（不带 --gen = 只检索、不生成）
+# 2) 提问（demo 嵌入下只做普通检索、不生成；真实模型按 .env 自动选层）
 python -m ragbox ask "Agent 之间为什么不能直接通信" --embed demo:hash --min-sim -1
 
 # 3) 用上一步打印的 trace id，手动补词（零模型）
@@ -228,6 +256,8 @@ OPERATOR.md          操作员参考契约（v1.2）
 ragbox/              框架（检索、词汇桥、trace、报告、操作员执行器）
   providers/         嵌入/生成器；demo.py 是离线哈希嵌入
   static/            本地 Web UI（原生 JS，无构建、无 CDN）
+bin/ragbox.py        启动器：不依赖 cwd / PYTHONPATH（给 Skill / 外部 Agent 调用）
+skill/               通用 Claude Code Skill + AO / 比特 Agent 接入说明
 corpus.py            语料映射表加载（路径/记忆根/排除项）
 corpus_map.example.json
 demo/                离线 demo：6 篇语料 + 映射表 + 署名

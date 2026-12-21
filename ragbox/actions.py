@@ -194,6 +194,10 @@ def to_argv(
             gen = cfg.get("gen")
         if gen:
             argv += ["--gen", check_spec(str(gen))]
+        else:
+            # 配置里没有挑选层（降级/重跑纯检索 trace）⇒ 显式关掉，
+            # 否则 worker 的 .env 自动选层会把 `gen=None` 重新解释成「自动开」。
+            argv += ["--no-gen"]
         corpus = merged.get("corpus")
         if corpus is _MISSING:
             corpus = cfg.get("corpus")
@@ -211,6 +215,8 @@ def to_argv(
             argv += ["--no-strip-scope"]
         if not cfg.get("judge", True):
             argv += ["--no-judge"]
+        elif cfg.get("judge_gen"):
+            argv += ["--judge-gen", check_spec(str(cfg["judge_gen"]))]
         if cfg.get("max_steps") is not None:
             argv += ["--max-steps", str(int(cfg["max_steps"]))]
         if cfg.get("max_tokens") is not None:
